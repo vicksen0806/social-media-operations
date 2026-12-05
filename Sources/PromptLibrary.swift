@@ -114,7 +114,10 @@ struct ProductPromptStore: Sendable {
             let prompt = ProductPrompt(id: "article:" + Self.builtInArticleID, usage: .article, title: split.title, content: split.content)
             base.append(Self.withMarkdown(prompt, at: articleShared) ?? prompt)
         }
-        if let url = bundle.url(forResource: "pdf-article-material-v1", withExtension: "md"), let text = Self.readText(url) {
+        let pdfMaterial = URL.applicationSupportDirectory
+            .appendingPathComponent(StudioPreferences.domain)
+            .appendingPathComponent("ToolResources/pdf-article-material-v1.md")
+        if let text = Self.readText(pdfMaterial) {
             let split = Self.splitMarkdown(text, fallbackTitle: "PDF 素材整理")
             base.append(ProductPrompt(id: Self.pdfMaterialID, usage: .general, title: split.title, content: split.content))
         }

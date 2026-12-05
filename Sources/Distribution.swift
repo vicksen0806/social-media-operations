@@ -59,8 +59,9 @@ struct ArtworkStyle: Identifiable {
     var id: URL { url }
 
     static var bundledDefault: Self? {
-        Bundle.main.url(forResource: "dreamlike-expressive-impasto-prompt-V2.4", withExtension: "md")
-            .map { Self(url: $0, label: "梦幻厚涂提示词 V2.4") }
+        let file = ProductPromptStore.productDirectory.appendingPathComponent("dreamlike-expressive-impasto-prompt-V2.4.md")
+        guard FileManager.default.isReadableFile(atPath: file.path) else { return nil }
+        return Self(url: file, label: "梦幻厚涂提示词 V2.4")
     }
 
     func instructions(for ratio: ArtworkRatio, palette: String = "00") throws -> String {
