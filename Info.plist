@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDisplayName</key>
+	<string>自媒体运营</string>
+	<key>CFBundleExecutable</key>
+	<string>Tool</string>
+	<key>CFBundleIdentifier</key>
+	<string>local.studio.private.media</string>
+	<key>CFBundleName</key>
+	<string>自媒体运营</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.1.0</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>13.0</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Studio 通过 Safari 填写所选账号的草稿，并在你点击同步时读取 对应账号的小红书、抖音、X 和闲鱼作品数据，并通过 Chrome 向已绑定的 Muse 会话发送消息</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Studio读取文稿中工作室和自媒体运营的提示词，用于复制到剪贴板。</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Studio把发布图片加入照片的素材库相簿，并核对重复图片。</string>
+	<key>StudioPrivateTool</key>
+	<string>media</string>
+</dict>
+</plist>

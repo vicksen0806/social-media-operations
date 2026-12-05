@@ -1,0 +1,96 @@
+// Executed in the verified Douyin editor. Keep asynchronous edit state on this document.
+(() => {
+    const visible = element => element.getClientRects().length > 0;
+    const one = selector => {
+        const fields = [...document.querySelectorAll(selector)].filter(visible);
+        return fields.length === 1 ? fields[0] : null;
+    };
+    const title = one('input[placeholder*="作品标题"]');
+    const editor = one('[data-slate-editor="true"][contenteditable="true"]');
+    if (!title || !editor || Number(document.body.innerText.match(/已添加\s*(\d+)\s*张图片/)?.[1]) !== draft.count) return "WAIT";
+    const normalize = text => text.replace(/[\u200b\ufeff]/g, "").trim().replace(/\s+/g, " ");
+    const body = () => normalize([...editor.querySelectorAll(".ace-line")].map(line => line.textContent).join("\n"));
+    const match = draft.body.match(/(?:^|\s)((?:#[^#\s]+\s*)+)$/u);
+    const tags = match ? match[1].trim().split(/\s+/) : [];
+    const prefix = match ? draft.body.slice(0,match.index).trimEnd() : draft.body;
+    const expected = n => normalize([prefix,...tags.slice(0,n)].join(" "));
+    const native = tag => [...editor.querySelectorAll('[data-mention="#"]')].some(item => normalize(item.textContent)===tag);
+    const paste = text => {
+        const clipboard = new DataTransfer();
+        clipboard.setData("text/plain",text);
+        editor.dispatchEvent(new ClipboardEvent("paste",{bubbles:true,cancelable:true,clipboardData:clipboard}));
+    };
+    function focusEnd() {
+        editor.focus();
+        const line = [...editor.querySelectorAll(".ace-line")].pop();
+        const leaf = line?.querySelector('[data-enter]') || line?.lastElementChild || editor;
+        const range = document.createRange();
+        range.selectNodeContents(leaf);
+        range.collapse(leaf.hasAttribute("data-enter"));
+        const selection = getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+    }
+    let state = window.__cwDyTopicState;
+    if (state && state.token!==token) throw Error("草稿已切换，请在网页核对。");
+    if (!state) {
+        if (title.value===draft.title && body()===expected(tags.length)) return "READY";
+        if (!canFill || (title.value && title.value!==draft.title) || body()) {
+            throw Error("当前抖音草稿已有其他编辑，请在页面核对。");
+        }
+        if (!title.value) {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(title,draft.title);
+            title.dispatchEvent(new Event("input",{bubbles:true}));
+            title.dispatchEvent(new Event("change",{bubbles:true}));
+        }
+        state = window.__cwDyTopicState = {token,index:0,phase:"body",at:Date.now()};
+        if (prefix) {
+            focusEnd();
+            paste(prefix+(tags.length?"\n\n":""));
+        }
+        return "CHECK";
+    }
+    if (title.value!==draft.title) throw Error("草稿标题已变更，请核对。");
+    const advance = phase => { state.phase=phase; state.at=Date.now(); };
+    const waited = ms => Date.now()-state.at > ms;
+    const tag=tags[state.index];
+    if (state.phase==="body") {
+        if (body()!==expected(state.index)) return "WAIT";
+        if (!tag) {
+            delete window.__cwDyTopicState;
+            return "READY";
+        }
+        focusEnd();
+        advance("toolbar");
+        return "CHECK";
+    }
+    if (state.phase==="toolbar") {
+        if (body()!==expected(state.index)) throw Error("草稿描述已变更，请核对。");
+        const button = [...document.querySelectorAll('[class*="toolbar-button"]')].find(e=>visible(e)&&e.textContent.trim()==="#添加话题");
+        if (!button) throw Error("找不到抖音的添加话题按钮，请在网页检查。");
+        button.click();
+        advance("hash");
+    } else if (state.phase==="hash") {
+        if (body()!==normalize(expected(state.index)+" #")) return "WAIT";
+        focusEnd();
+        paste(tag.slice(1));
+        advance("search");
+    } else if (state.phase==="search") {
+        if (body()!==expected(state.index+1)) return "WAIT";
+        const exact = [...document.querySelectorAll('[class*="tag-hash-view-name"]')].find(e=>visible(e)&&e.textContent.trim()===tag.slice(1));
+        if (exact) {
+            exact.click();
+            advance("selected");
+        } else if (waited(2400)) {
+            // Keep the requested text when the platform offers no same-name result.
+            focusEnd();
+            document.execCommand("insertText",false," ");
+            state.index++;
+            advance("body");
+        }
+    } else if (state.phase==="selected" && native(tag) && body()===expected(state.index+1)) {
+        state.index++;
+        advance("body");
+    }
+    return "CHECK";
+})()
