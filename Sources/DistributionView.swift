@@ -38,9 +38,9 @@ struct DistributionView: View {
     @State private var materials = VideoMaterials()
     @State private var pictures: [URL] = []
     @State private var copy = ""
-    @State private var topicInput = ""
-    @FocusState private var topicFocused: Bool
-    @State private var topicFrame = CGRect.null
+    @State private var topicInputs: [VideoDraftPlatform: String] = [:]
+    @FocusState private var focusedTopic: VideoDraftPlatform?
+    @State private var topicFrames: [VideoDraftPlatform: CGRect] = [:]
     @State private var choosingError = ""
     @State private var stages: [Destination: String] = [:]
     @State private var complete = Set<Destination>()
@@ -65,8 +65,8 @@ struct DistributionView: View {
         }
     }
 
-    private var topicIssue: String? {
-        do { _ = try PublicationTopics(topicInput); return nil }
+    private func topicIssue(for platform: VideoDraftPlatform) -> String? {
+        do { _ = try PublicationTopics.routed(topicInputs, to: platform); return nil }
         catch { return error.localizedDescription }
     }
 
@@ -78,9 +78,12 @@ struct DistributionView: View {
 
     private var distributionBlocker: String? {
         if running { return "Studio 正在处理任务，请稍候。" }
-        if topicIssue != nil { return "请按提示修改项目话题。" }
         let selected = platforms.filter { account($0).wrappedValue != .none }
         guard !selected.isEmpty else { return "请选择至少一个平台的分发账号。" }
+        let invalidTopics = selected.filter { topicIssue(for: $0) != nil }
+        if !invalidTopics.isEmpty {
+            return "请修改" + invalidTopics.map(\.name).joined(separator: "、") + "的话题。"
+        }
         let blocked = selected.filter { issue(for: $0) != nil }
         guard !blocked.isEmpty else { return nil }
         return "请检查" + blocked.map(\.name).joined(separator: "、") + "的平台提示。"
@@ -124,21 +127,8 @@ struct DistributionView: View {
                     }
                     VStack(alignment: .leading, spacing: 5) {
                         Text("项目话题").fontWeight(.medium)
-                        TextField("#AB测试 #短视频运营 #产品思维", text: $topicInput, axis: .vertical)
-                            .textFieldStyle(.roundedBorder).lineLimit(1...3).accessibilityLabel("项目话题")
-                            .focused($topicFocused)
-                            .onExitCommand { topicFocused = false }
-                            .onGeometryChange(for: CGRect.self) { proxy in
-                                proxy.frame(in: .named(distributionSpace))
-                            } action: { frame in
-                                topicFrame = frame
-                            }
-                        if let topicIssue {
-                            Text(topicIssue).font(.caption).foregroundStyle(.red)
-                        } else if let topics = try? PublicationTopics(topicInput), !topics.names.isEmpty {
-                            Text("抖音取前 \(min(topics.names.count, 5)) 个 · 小红书全部 \(topics.names.count) 个 · B站不带话题")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
+                        topicRow(.douyin, in: distributionSpace)
+                        topicRow(.xiaohongshu, in: distributionSpace)
                     }
                     if !choosingError.isEmpty {
                         Text(choosingError).font(.caption).foregroundStyle(.red).textSelection(.enabled)
@@ -178,14 +168,15 @@ struct DistributionView: View {
         .contentShape(Rectangle())
         .simultaneousGesture(
             SpatialTapGesture(coordinateSpace: .named(distributionSpace)).onEnded { tap in
-                if topicFocused && !topicFrame.isNull && !topicFrame.contains(tap.location) {
-                    topicFocused = false
+                if let focusedTopic, topicFrames[focusedTopic] != nil,
+                   !topicFrames.values.contains(where: { $0.contains(tap.location) }) {
+                    self.focusedTopic = nil
                 }
             }
         )
         .coordinateSpace(name: distributionSpace)
         .onChange(of: format) { _ in resetResults() }
-        .onChange(of: topicInput) { _ in resetResults() }
+        .onChange(of: topicInputs) { _ in resetResults() }
         .sheet(isPresented: Binding(get: { preview != nil }, set: { if !$0 { preview = nil } })) {
             if let preview, let post = try? post(for: preview) {
                 VStack(alignment: .leading, spacing: 12) {
@@ -194,6 +185,32 @@ struct DistributionView: View {
                         .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled) }
                     Button("完成") { self.preview = nil }.keyboardShortcut(.defaultAction)
                 }.padding(20).frame(width: 520, height: 310)
+            }
+        }
+    }
+
+    private func topicRow(_ platform: VideoDraftPlatform, in space: String) -> some View {
+        let input = Binding(
+            get: { topicInputs[platform, default: ""] },
+            set: { topicInputs[platform] = $0 }
+        )
+        return VStack(alignment: .leading, spacing: 3) {
+            Text(platform.name + "话题").font(.caption)
+            TextField("#话题1 #话题2", text: input, axis: .vertical)
+                .textFieldStyle(.roundedBorder).lineLimit(1...3)
+                .accessibilityLabel(platform.name + "话题")
+                .focused($focusedTopic, equals: platform)
+                .onExitCommand { focusedTopic = nil }
+                .onGeometryChange(for: CGRect.self) { proxy in
+                    proxy.frame(in: .named(space))
+                } action: { frame in
+                    topicFrames[platform] = frame
+                }
+            if let issue = topicIssue(for: platform) {
+                Text(issue).font(.caption).foregroundStyle(.red)
+            } else if platform == .douyin,
+                      let topics = try? PublicationTopics(input.wrappedValue), topics.names.count > 5 {
+                Text("抖音只添加前 5 个话题。").font(.caption).foregroundStyle(.secondary)
             }
         }
     }
@@ -284,7 +301,7 @@ struct DistributionView: View {
     private func post(for platform: VideoDraftPlatform) throws -> PublicationPacket.Post {
         let post = try PublicationPacket.videoPost(copy, key: platform.rawValue, name: platform.name,
                                                    allowSharedCopy: format == .video)
-        guard let topics = try? PublicationTopics(topicInput).routed(to: platform.rawValue) else { return post }
+        guard let topics = try? PublicationTopics.routed(topicInputs, to: platform) else { return post }
         return .init(title: post.title, body: PublicationTopics.body(post.body, replacingTailWith: topics))
     }
 
@@ -317,7 +334,7 @@ struct DistributionView: View {
         do {
             let selected = try VideoMaterials.loadProject(folder)
             let text = try selected.markdown.map { try String(contentsOf: $0, encoding: .utf8) } ?? ""
-            if selected.project != materials.project { topicInput = "" }
+            if selected.project != materials.project { topicInputs.removeAll() }
             materials = selected
             copy = text
             pictures = []
@@ -361,8 +378,8 @@ struct DistributionView: View {
 
     private func distribute() {
         let selected = destinations
-        guard distributionBlocker == nil, let topics = try? PublicationTopics(topicInput) else { return }
-        topicFocused = false
+        guard distributionBlocker == nil else { return }
+        focusedTopic = nil
         let pending = selected.filter { !complete.contains($0) }
         let queue = pending.isEmpty ? selected : pending
         let format = format
@@ -370,6 +387,7 @@ struct DistributionView: View {
         let markdown = materials.markdown
         let covers = materials.covers
         let pictures = pictures
+        let topicInputs = topicInputs
         running = true
         stopped = false
         access = nil
@@ -394,7 +412,7 @@ struct DistributionView: View {
                         if let cached = drafts[platform] {
                             draft = cached
                         } else {
-                            let routed = topics.routed(to: platform.rawValue)
+                            let routed = try PublicationTopics.routed(topicInputs, to: platform)
                             draft = try await Task.detached(priority: .userInitiated) {
                                 if format == .video, let video, let markdown {
                                     let (prepared, token) = try VideoDraft.prepare(video: video, markdown: markdown, covers: covers, platform: platform, topics: routed)
