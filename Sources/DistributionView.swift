@@ -145,7 +145,7 @@ struct DistributionView: View {
                     }
                 }.padding(12).modifier(DistributionPanel()).disabled(running)
 
-                VStack(alignment: .leading, spacing: 11) {
+                VStack(alignment: .leading, spacing: 9) {
                     HStack {
                         Text("平台与账号").font(.headline)
                         Spacer()
@@ -153,6 +153,7 @@ struct DistributionView: View {
                     }
                     ForEach(platforms, id: \.self, content: platformRow)
                     Divider()
+                    SystemTimeZoneControl()
                     HStack {
                         Text(blocker ?? "检查各平台草稿后，可在 Safari 发布。")
                             .font(.caption).foregroundStyle(blocker == nil ? Color.secondary : .orange)
