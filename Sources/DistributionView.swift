@@ -76,6 +76,12 @@ struct DistributionView: View {
         }
     }
 
+    private var hasDistributionInput: Bool {
+        materials.project != nil || materials.markdown != nil ||
+            (format == .video ? materials.video != nil || !materials.covers.isEmpty : !pictures.isEmpty) ||
+            !topicInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     private var distributionBlocker: String? {
         if running { return "Studio 正在处理任务，请稍候。" }
         if topicIssue != nil { return "请按提示修改项目话题。" }
@@ -155,8 +161,10 @@ struct DistributionView: View {
                     Divider()
                     SystemTimeZoneControl()
                     HStack {
-                        Text(blocker ?? "检查各平台草稿后，可在 Safari 发布。")
-                            .font(.caption).foregroundStyle(blocker == nil ? Color.secondary : .orange)
+                        if hasDistributionInput || running {
+                            Text(blocker ?? "检查各平台草稿后，可在 Safari 发布。")
+                                .font(.caption).foregroundStyle(blocker == nil ? Color.secondary : .orange)
+                        }
                         Spacer()
                         if let task {
                             Button(stopping ? "正在停止…" : "停止分发", role: .destructive) {
