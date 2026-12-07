@@ -91,7 +91,8 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
     };
 
     const {videoPath, covers = [], ...metadata} = draft;
-    const videoChunkBytes = 1536 * 1024;
+    // Larger messages reduce Apple Event round trips while Blob parts keep assembly bounded.
+    const videoChunkBytes = 6 * 1024 * 1024;
     const coverChunkLength = 512 * 1024;
     metadata.covers = covers.map(({bytes, ...cover}) => {
         cover.size = bytes.length / 4 * 3 - (bytes.endsWith("==") ? 2 : bytes.endsWith("=") ? 1 : 0);
@@ -103,9 +104,10 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
         // The receiver is installed only in this tab, for this draft, until upload starts.
         // Avoid retransmitting and evaluating all of the editor code for every video chunk.
         if (mode !== "chunk" && (!belongs(win) || !onComposer(tab.url() || ""))) return;
+        // The chunk uses the Base64 alphabet. Only the smaller draft data needs JSON encoding.
         const code = mode === "chunk" ? "(()=>{try { const transfer=window.__studioVideoDraft;" +
-            "return transfer?.token===" + JSON.stringify(token) + " && transfer.receive ? transfer.receive(" +
-            JSON.stringify(chunk) + ") : 'ERROR 投稿页已刷新，请重试。';" +
+            "return transfer?.token===" + JSON.stringify(token) + " && transfer.receive ? transfer.receive('" +
+            chunk + "') : 'ERROR 投稿页已刷新，请重试。';" +
             "} catch(e) { return 'ERROR ' + e.message; }})()" :
             "(()=>{ try { const {draft,token,marker,stateKey,base}=" + config +
             ",mode=" + JSON.stringify(mode) + ",chunk=" + JSON.stringify(chunk) +
@@ -117,10 +119,11 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
 
     function findDraft(window) {
         if (!window || !ifPresent(() => window.name().startsWith(profile + " — "))) return;
-        return (ifPresent(() => window.tabs()) || []).find(item => ifPresent(() => {
-            const address = item.url() || "";
-            return address === url || (onComposer(address) && step(window, item, "probe") === "owned");
-        }));
+        const exact = ifPresent(() => window.tabs.whose({url})())?.[0];
+        if (exact) return exact;
+        return (ifPresent(() => window.tabs()) || []).find(item => ifPresent(() =>
+            onComposer(item.url() || "") && step(window, item, "probe") === "owned"
+        ));
     }
 
     showStage("定位 Safari 投稿标签页");
@@ -158,21 +161,29 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
         if (stopRequested()) throw Error("停止上传");
     }
 
-    function withForeground(action) {
+    function withForeground(action, opening = false) {
         const fd = foreground ? foreground.fileDescriptor : -1;
         if (foreground && $.flock(fd, 2 | 4) !== 0) {
-            showStage("等待 Safari 填稿");
+            if (!opening) showStage("等待 Safari 填稿");
             return "foreground-busy";
         }
         try {
             checkStop();
-            if (!safari.frontmost()) safari.activate();
+            // During batch startup, give the first located composer the foreground once.
+            // The other upload lanes stay in the background until they need to fill fields.
+            if (opening && foreground && Number(foreground.readDataOfLength(1).length)) return;
             if (!ifPresent(() => {
-                if (!belongs(win) || !onComposer(tab.url() || "")) return false;
+                const address = tab.url() || "";
+                if (!belongs(win) || (!onComposer(address) && !(opening && address === url))) return false;
+                if (!safari.frontmost()) safari.activate();
                 win.currentTab = tab;
                 win.index = 1;
                 return true;
-            })) throw Error("Safari 投稿标签页已关闭或切换，请核对草稿后重试。");
+            })) {
+                if (opening) return;
+                throw Error("Safari 投稿标签页已关闭或切换，请核对草稿后重试。");
+            }
+            if (opening && foreground) foreground.truncateFileAtOffset(1);
             return action();
         } finally {
             if (foreground) $.flock(fd, 8);
@@ -190,7 +201,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
     }
 
     function uploadDraft() {
-        if (draft.platform === "x") withForeground(() => {});
+        withForeground(() => {}, true);
         showStage("等待视频投稿页");
         let status;
         const readyDeadline = Date.now() + 45000;
@@ -207,7 +218,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
         }
         if (status === "ready") return "READY";
         if (status === "transfer") {
-            showStage("传送视频到 Safari");
+            showStage("传送视频到 Safari 0%");
             const file = $.NSFileHandle.fileHandleForReadingAtPath(videoPath);
             if (!file || file.isNil()) throw Error("无法读取原视频，请重新选择。");
             try {
@@ -220,6 +231,8 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                         throw Error("视频传输中断，请确认文件未移动或修改后再试。");
                     }
                     remaining -= length;
+                    const percent = Math.floor((draft.size - remaining) / draft.size * 10) * 10;
+                    if (percent > 0 && remaining > 0) showStage("传送视频到 Safari " + percent + "%");
                 }
                 checkStop();
                 showStage("交给平台上传视频");

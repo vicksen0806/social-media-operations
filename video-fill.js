@@ -797,7 +797,9 @@
             const bytes = decode(value);
             transfer.size += bytes.length;
             if (transfer.size > draft.size) throw Error("视频读取大小与原文件不符。");
-            transfer.chunks.push(bytes);
+            // WebKit concatenates consecutive typed arrays into one growing buffer.
+            // Blob parts let the final File reference the individual segments instead.
+            transfer.chunks.push(new Blob([bytes]));
             return "received";
         };
         window[stateKey] = transfer;
