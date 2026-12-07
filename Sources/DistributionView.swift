@@ -133,8 +133,10 @@ struct DistributionView: View {
                     }
                     VStack(alignment: .leading, spacing: 5) {
                         Text("项目话题").fontWeight(.medium)
-                        topicRow(.douyin, in: distributionSpace)
-                        topicRow(.xiaohongshu, in: distributionSpace)
+                        HStack(alignment: .top, spacing: 12) {
+                            topicRow(.douyin, in: distributionSpace)
+                            topicRow(.xiaohongshu, in: distributionSpace)
+                        }
                     }
                     if !choosingError.isEmpty {
                         Text(choosingError).font(.caption).foregroundStyle(.red).textSelection(.enabled)
@@ -204,17 +206,19 @@ struct DistributionView: View {
             set: { topicInputs[platform] = $0 }
         )
         return VStack(alignment: .leading, spacing: 3) {
-            Text(platform.name + "话题").font(.caption)
-            TextField("#话题1 #话题2", text: input, axis: .vertical)
-                .textFieldStyle(.roundedBorder).lineLimit(1...3)
-                .accessibilityLabel(platform.name + "话题")
-                .focused($focusedTopic, equals: platform)
-                .onExitCommand { focusedTopic = nil }
-                .onGeometryChange(for: CGRect.self) { proxy in
-                    proxy.frame(in: .named(space))
-                } action: { frame in
-                    topicFrames[platform] = frame
-                }
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(platform.name + "话题").font(.caption)
+                TextField("#话题1 #话题2", text: input, axis: .vertical)
+                    .textFieldStyle(.roundedBorder).lineLimit(1...3)
+                    .accessibilityLabel(platform.name + "话题")
+                    .focused($focusedTopic, equals: platform)
+                    .onExitCommand { focusedTopic = nil }
+                    .onGeometryChange(for: CGRect.self) { proxy in
+                        proxy.frame(in: .named(space))
+                    } action: { frame in
+                        topicFrames[platform] = frame
+                    }
+            }
             if let issue = topicIssue(for: platform) {
                 Text(issue).font(.caption).foregroundStyle(.red)
             } else if platform == .douyin,
