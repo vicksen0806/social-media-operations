@@ -62,10 +62,14 @@ private enum PrivateTool: String {
 }
 
 struct StudioApp: App {
-    var body: some Scene {
+    private var windowTitle: String {
         let title = PrivateTool.current.title
-        let beta = Bundle.main.object(forInfoDictionaryKey: "StudioBetaNumber") as? String
-        Window(beta.map { title + " Beta " + $0 } ?? title, id: "private-tool") {
+        guard let beta = Bundle.main.object(forInfoDictionaryKey: "StudioBetaNumber") as? String else { return title }
+        return title + " Beta " + beta
+    }
+
+    var body: some Scene {
+        Window(windowTitle, id: "private-tool") {
             GeometryReader { viewport in
                 switch PrivateTool.current {
                 case .media: PrivateMediaWindow(detailWidth: viewport.size.width)

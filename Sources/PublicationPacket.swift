@@ -19,12 +19,14 @@ struct PublicationTopics: Sendable {
         self.names = names
     }
 
-    func routed(to platform: String) -> [String]? {
+    static func routed(_ inputs: [VideoDraftPlatform: String], to platform: VideoDraftPlatform) throws -> [String]? {
         switch platform {
-        case "bilibili": []
-        case "douyin" where !names.isEmpty: Array(names.prefix(5))
-        case "xiaohongshu" where !names.isEmpty: names
-        default: nil
+        case .bilibili: return []
+        case .x: return nil
+        case .douyin, .xiaohongshu:
+            let names = try PublicationTopics(inputs[platform, default: ""]).names
+            guard !names.isEmpty else { return nil }
+            return platform == .douyin ? Array(names.prefix(5)) : names
         }
     }
 
