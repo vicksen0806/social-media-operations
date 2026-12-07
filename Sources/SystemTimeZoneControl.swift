@@ -100,16 +100,9 @@ struct SystemTimeZoneControl: View {
                 Result { try zone.apply() }
             }.value
             refresh()
+            guard current != zone else { return }
             if case .success(false) = result { return }
-            let preferences = URL(fileURLWithPath: "/Library/Preferences/com.apple.timezone.auto.plist")
-            let locationEnabled = NSDictionary(contentsOf: preferences)?["Active"] as? Bool == true
-            if current == zone {
-                if locationEnabled {
-                    alert = "已切换为\(zone.title)。若要保留此时区，请关闭「使用当前位置自动设置时区」。"
-                }
-            } else if locationEnabled {
-                alert = "系统仍未使用\(zone.title)。请关闭「使用当前位置自动设置时区」后重试。"
-            } else if case .failure(let error) = result {
+            if case .failure(let error) = result {
                 alert = "切换到\(zone.title)失败。\n\(error.localizedDescription)"
             } else {
                 alert = "系统仍未使用\(zone.title)。请检查「日期与时间」设置后重试。"
