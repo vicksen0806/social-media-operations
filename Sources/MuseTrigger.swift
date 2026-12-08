@@ -3,6 +3,7 @@ import CryptoKit
 import IOKit.pwr_mgt
 import ServiceManagement
 import SwiftUI
+import UserNotifications
 
 struct MuseDailyWindow: Codable, Equatable {
     let start: Int
@@ -77,6 +78,7 @@ final class MuseTrigger: ObservableObject {
     private static let messagesKey = "museTriggerMessages"
     private static let enabledKey = "museTriggerScheduleEnabled"
     private static let dueDatesKey = "museTriggerDueDates"
+    private static let holdsKey = "museTriggerScheduleHolds"
 
     @Published private(set) var thread: String?
     @Published var messages: [ScheduledMessage]
@@ -89,6 +91,11 @@ final class MuseTrigger: ObservableObject {
     @Published private(set) var history: [MuseDeliveryAttempt] = []
     @Published private(set) var historyUnavailable = false
     @Published private(set) var historyWriteFailed = false
+    @Published private var holds: [String: MuseScheduleHold] = [:]
+    var conversationHold: MuseScheduleHold? {
+        thread.flatMap { holds[Self.receiptThreadHash($0)] }
+    }
+    private let notificationDelegate = MuseNotificationDelegate()
     private let preferences: UserDefaults
     private let historyStore: MuseDeliveryHistory
     private var historyRefreshTask: Task<Void, Never>?
@@ -120,6 +127,11 @@ final class MuseTrigger: ObservableObject {
             historyStore = releaseHistory
         }
         self.preferences = preferences
+        if let data = preferences.data(forKey: Self.holdsKey),
+           let saved = try? JSONDecoder().decode([String: MuseScheduleHold].self, from: data) {
+            holds = saved
+        }
+        UNUserNotificationCenter.current().delegate = notificationDelegate
         let savedThread = preferences.string(forKey: Self.threadKey)
         let previous = (1...7).reversed().compactMap {
             UserDefaults(suiteName: StudioPreferences.domain + ".trial.\($0)")
@@ -180,45 +192,114 @@ final class MuseTrigger: ObservableObject {
     private func reconcilePendingReceipts() async {
         guard !busy, let thread else { return }
         let threadHash = Self.receiptThreadHash(thread)
+        let hold = holds[threadHash]
         let cutoff = Date.now.addingTimeInterval(-24 * 60 * 60)
         let pending = history.filter {
             $0.outcome == .submittedWithoutReceipt && $0.startedAt >= cutoff &&
             $0.pendingReceipt?.threadHash == threadHash
         }
-        let ids = pending.flatMap { $0.pendingReceipt?.messageIDs ?? [] }
+        let ids = Set((hold?.messageIDs ?? []) + pending.flatMap { $0.pendingReceipt?.messageIDs ?? [] })
         guard !ids.isEmpty else { return }
-        let result = await browser.followup(path: thread, messageIDs: ids)
+        let result = await browser.followup(path: thread, messageIDs: Array(ids), turnID: hold?.turnID)
         guard self.thread == thread, !busy, !Task.isCancelled else { return }
 
-        var updated = false
-        let latestAttemptID = history.max { $0.startedAt < $1.startedAt }?.id
-        for var entry in pending {
-            guard let ids = entry.pendingReceipt?.messageIDs else { continue }
-            let states = ids.compactMap { result[$0] }
-            let state = states.contains("replied") ? "replied" :
-                (states.count == ids.count && states.allSatisfy { $0 == "deliveryUnconfirmed" } ? "deliveryUnconfirmed" : nil)
-            switch state {
-            case "replied":
-                entry.outcome = .confirmed
-                entry.errorCode = nil
-                if entry.id == latestAttemptID && (status == "消息已提交，等待 Muse 回执" || status.contains("Muse 仍显示发送中")) {
-                    status = "Muse 已回复，已补记到历史记录"
-                }
-            case "deliveryUnconfirmed":
-                entry.outcome = .deliveryUnconfirmed
-                entry.errorCode = state
-                let shouldPause = entry.source == .automatic && task != nil
-                if shouldPause { stop() }
-                status = (shouldPause ? "定时已暂停：" : "") + "Muse 后续报告消息未确认送达。"
-            default:
-                continue
-            }
-            entry.pendingReceipt = nil
-            entry.reconciledAt = .now
-            persist(entry)
-            updated = true
+        for var entry in pending where entry.id != hold?.attemptID {
+            guard let receipt = entry.pendingReceipt,
+                  receipt.messageIDs.contains(where: { result[$0] == "replied" }) else { continue }
+            markReplied(&entry)
         }
-        if updated { refreshHistory() }
+        if let hold, holds[threadHash]?.attemptID == hold.attemptID {
+            let states = hold.messageIDs.compactMap { result[$0] } + (result["@turn"].map { [$0] } ?? [])
+            if states.contains("replied") {
+                if var entry = history.first(where: { $0.id == hold.attemptID }) {
+                    markReplied(&entry)
+                }
+                let message = task == nil ? "Muse 已回复，已更新发送历史" : "Muse 已回复，已恢复按排程发送"
+                resolveHold(for: threadHash, status: message)
+            } else if var current = holds[threadHash] {
+                let state = states.last ?? "receiptMissing"
+                if current.receiptState != state {
+                    current.receiptState = state
+                    saveHold(current, for: threadHash)
+                    if var entry = history.first(where: { $0.id == hold.attemptID }) {
+                        entry.receiptObservation = state
+                        persist(entry)
+                    }
+                }
+            }
+        }
+        refreshHistory()
+    }
+
+    private func markReplied(_ entry: inout MuseDeliveryAttempt) {
+        entry.outcome = .confirmed
+        entry.errorCode = nil
+        entry.pendingReceipt = nil
+        entry.reconciledAt = .now
+        entry.endedAt = entry.endedAt ?? .now
+        persist(entry)
+    }
+
+    private func saveHold(_ hold: MuseScheduleHold?, for threadHash: String) {
+        holds[threadHash] = hold
+        preferences.set(try? JSONEncoder().encode(holds), forKey: Self.holdsKey)
+    }
+
+    private func resolveHold(for threadHash: String, status: String) {
+        saveHold(nil, for: threadHash)
+        let now = Date()
+        if task != nil {
+            for message in messages where nextRuns[message.id].map({ $0 <= now }) == true {
+                nextRuns[message.id] = message.nextAllowed(atOrAfter: now.addingTimeInterval(Double(message.intervalMinutes) * 60))
+            }
+            refreshNextRun()
+        }
+        self.status = status
+    }
+
+    func confirmConversationReady() {
+        guard !busy, let thread, conversationHold != nil else { return }
+        resolveHold(for: Self.receiptThreadHash(thread), status: "已确认会话可继续，等待下一轮")
+    }
+
+    private func deferHeldCycles(_ due: [(Int, ScheduledMessage)], now: Date) async {
+        guard let thread, var hold = conversationHold, !due.isEmpty else { return }
+        let threadHash = Self.receiptThreadHash(thread)
+        for (_, message) in due {
+            nextRuns[message.id] = message.nextAllowed(atOrAfter: now.addingTimeInterval(Double(message.intervalMinutes) * 60))
+        }
+        refreshNextRun()
+        let trackedID = messages.contains(where: { $0.id == hold.scheduleID }) ? hold.scheduleID : messages.first?.id
+        guard due.contains(where: { $0.1.id == trackedID && $0.1.dailyWindow?.contains(now) != false }) else { return }
+        hold.missedCycles += 1
+        let shouldNotify = hold.missedCycles >= 2 && !hold.notified
+        saveHold(hold, for: threadHash)
+        if shouldNotify {
+            let center = UNUserNotificationCenter.current()
+            let settings = await center.notificationSettings()
+            guard holds[threadHash]?.attemptID == hold.attemptID, task != nil else { return }
+            guard settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else {
+                status = "Muse 已连续错过两个发送周期。可启用排程异常通知。"
+                return
+            }
+            let last = history.filter {
+                $0.source == .automatic && $0.outcome == .confirmed && $0.threadHash == threadHash
+            }
+                .map(\.historyTime).max()?.formatted(date: .abbreviated, time: .shortened) ?? "暂无记录"
+            let minutes = max(1, Int(now.timeIntervalSince(hold.startedAt) / 60))
+            let content = UNMutableNotificationContent()
+            content.title = "Muse 已连续跳过两个发送周期"
+            content.body = "已等待 \(minutes) 分钟，\(hold.summary)。最近成功 \(last)。"
+            do {
+                try await center.add(UNNotificationRequest(identifier: hold.attemptID.uuidString, content: content, trigger: nil))
+                if var current = holds[threadHash], current.attemptID == hold.attemptID {
+                    current.notified = true
+                    saveHold(current, for: threadHash)
+                }
+            } catch {
+                status = "Muse 已连续跳过两个发送周期。可在系统设置中检查通知权限。"
+            }
+        }
     }
 
     private static func receiptThreadHash(_ thread: String) -> String {
@@ -312,8 +393,9 @@ final class MuseTrigger: ObservableObject {
 
     @discardableResult
     private func beginSend(_ message: String, source: MuseDeliveryAttempt.Source,
-                           scheduleNumber: Int? = nil, dailyWindow: MuseDailyWindow? = nil) -> Task<MuseDeliveryAttempt?, Never>? {
-        guard activeSend == nil, !busy, thread != nil else { return nil }
+                           scheduleNumber: Int? = nil, scheduleID: UUID? = nil,
+                           dailyWindow: MuseDailyWindow? = nil) -> Task<MuseDeliveryAttempt?, Never>? {
+        guard activeSend == nil, !busy, thread != nil, conversationHold == nil else { return nil }
         let sending = Task<MuseDeliveryAttempt?, Never> { [weak self] in
             guard let self else { return nil }
             defer {
@@ -321,7 +403,7 @@ final class MuseTrigger: ObservableObject {
                 self.canCancelSend = false
             }
             guard !Task.isCancelled else { return nil }
-            return await self.send(message, source: source, scheduleNumber: scheduleNumber, dailyWindow: dailyWindow)
+            return await self.send(message, source: source, scheduleNumber: scheduleNumber, scheduleID: scheduleID, dailyWindow: dailyWindow)
         }
         activeSend = sending
         canCancelSend = true
@@ -332,12 +414,21 @@ final class MuseTrigger: ObservableObject {
         guard canCancelSend else { return }
         canCancelSend = false
         activeSend?.cancel()
-        status = "已停止本轮等待和补发。Muse 已收到的消息仍可能继续执行。"
+        status = "已停止本轮等待。Muse 已收到的消息仍可能继续执行。"
     }
 
     func start() {
         guard task == nil, activeSend == nil, !busy, thread != nil else { return }
-        beginSchedule(sendImmediately: true)
+        beginSchedule(sendImmediately: conversationHold == nil)
+    }
+
+    func enableScheduleNotifications() async {
+        do {
+            let allowed = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
+            status = allowed ? "已允许 Muse 排程通知" : "可在系统设置的通知中允许此工具"
+        } catch {
+            status = "无法申请 Muse 排程通知权限"
+        }
     }
 
     private func beginSchedule(resuming dueDates: [UUID: Date] = [:], sendImmediately: Bool = false) {
@@ -357,12 +448,14 @@ final class MuseTrigger: ObservableObject {
         )
         let sleepNotice = preventsIdleSleep ? "" : "。系统未允许防止闲置睡眠。"
         if sendImmediately {
-            // Persist the active schedule only after the first batch is confirmed.
-            // Restarting during that batch must not replay it.
+            // Persist the next cycle before submitting the first batch.
+            setNextRuns(for: valid, from: .now)
+            preferences.set(true, forKey: Self.enabledKey)
             isSendingInitialRound = true
             status = "正在按顺序发送首轮消息" + sleepNotice
         } else {
             setNextRuns(for: valid, from: .now, resuming: dueDates)
+            preferences.set(true, forKey: Self.enabledKey)
             status = "已开启定时触发，共 \(valid.count) 条消息" + sleepNotice
         }
         task = Task { [weak self] in
@@ -373,7 +466,6 @@ final class MuseTrigger: ObservableObject {
                 guard result != .stopped, !Task.isCancelled else { return }
                 self.setNextRuns(for: valid, from: .now)
                 self.isSendingInitialRound = false
-                preferences.set(true, forKey: Self.enabledKey)
                 if result == .finished {
                     self.status = "首轮处理完毕，已按各自时段和周期安排下一次发送" + sleepNotice
                 }
@@ -402,6 +494,10 @@ final class MuseTrigger: ObservableObject {
             guard let time = nextRuns[message.id], time <= now else { return nil }
             return (index + 1, message)
         }
+        if conversationHold != nil {
+            await deferHeldCycles(due, now: now)
+            return
+        }
         _ = await sendSequence(due, advancesDueDate: true)
     }
 
@@ -426,7 +522,7 @@ final class MuseTrigger: ObservableObject {
                 nextRuns[message.id] = message.nextAllowed(atOrAfter: current.addingTimeInterval(interval))
                 refreshNextRun()
             }
-            let attempt = await beginSend(message.text, source: .automatic, scheduleNumber: number,
+            let attempt = await beginSend(message.text, source: .automatic, scheduleNumber: number, scheduleID: message.id,
                                           dailyWindow: message.dailyWindow)?.value
             guard !Task.isCancelled else { return .stopped }
             if attempt?.errorCode == "outsideWindow" {
@@ -436,8 +532,13 @@ final class MuseTrigger: ObservableObject {
                 }
                 continue
             }
+            if attempt?.outcome != .cancelled, conversationHold != nil {
+                status = "本会话的新提交已暂缓，排程继续检查原消息"
+                return .deferred
+            }
             if let attempt, attempt.outcome == .skipped,
-               ["refreshTimedOut", "foregroundUnavailable"].contains(attempt.errorCode ?? "") {
+               ["refreshTimedOut", "foregroundUnavailable", "working", "draft", "draftChanged",
+                "offline", "missing", "wrongThread", "editorMissing", "sendMissing", "writeFailed"].contains(attempt.errorCode ?? "") {
                 let next = message.nextAllowed(atOrAfter: max(Date(), current.addingTimeInterval(interval)))
                 if advancesDueDate {
                     nextRuns[message.id] = next
@@ -493,12 +594,14 @@ final class MuseTrigger: ObservableObject {
     }
 
     private func send(_ message: String, source: MuseDeliveryAttempt.Source,
-                      scheduleNumber: Int? = nil, dailyWindow: MuseDailyWindow? = nil) async -> MuseDeliveryAttempt? {
+                      scheduleNumber: Int?, scheduleID: UUID?, dailyWindow: MuseDailyWindow? = nil) async -> MuseDeliveryAttempt? {
         guard !busy, let thread else { return nil }
         let scheduled = source == .automatic
         busy = true
         defer { busy = false }
         var attempt = MuseDeliveryAttempt(source: source, scheduleNumber: scheduleNumber)
+        let threadHash = Self.receiptThreadHash(thread)
+        attempt.threadHash = threadHash
         do {
             let attemptID = attempt.id
             let receipt = try await browser.send(message, to: thread, attemptID: attemptID, dailyWindow: dailyWindow) { phase in
@@ -510,32 +613,51 @@ final class MuseTrigger: ObservableObject {
                 case .foregroundingBrowser: self.status = "正在把绑定的 Muse 会话切到 Chrome 前台"
                 case .browserForegrounded: self.status = "Chrome 已切到前台"
                 case .browserForegroundFailed: self.status = "未能把 Muse 会话切到前台"
+                case .submitting:
+                    self.saveHold(MuseScheduleHold(attemptID: attemptID, startedAt: attempt.startedAt,
+                                                   scheduleID: scheduleID), for: threadHash)
+                    self.status = "正在提交 Muse 消息"
                 case .waitingForReceipt: self.status = "已提交，正在等 Muse 确认送达或回复"
-                case .retrying: self.status = "仍未收到 Muse 回复，正在 Chrome 前台补发"
-                case .retrySubmitted: self.status = "已在 Chrome 前台补发，正在等待 Muse 回复"
                 default: break
                 }
             } recordForeground: { diagnostic in
                 if attempt.foregroundDiagnostics == nil { attempt.foregroundDiagnostics = [] }
                 attempt.foregroundDiagnostics?.append(diagnostic)
                 self.persist(attempt)
-            } onStillSending: {
-                self.status = "Muse 仍显示发送中（Still sending），尚未确认送达"
+            } observeReceipt: { messageID, turnID, receiptState in
+                guard var hold = self.holds[threadHash], hold.attemptID == attemptID else { return }
+                let newID = messageID.map { !hold.messageIDs.contains($0) } ?? false
+                if let messageID, newID {
+                    hold.messageIDs.append(messageID)
+                    attempt.pendingReceipt = .init(threadHash: threadHash, messageID: hold.messageIDs[0],
+                                                   additionalMessageIDs: Array(hold.messageIDs.dropFirst()))
+                }
+                let newTurn = turnID != nil && turnID != hold.turnID
+                guard newID || newTurn || hold.receiptState != receiptState || attempt.receiptObservation != receiptState else { return }
+                hold.turnID = turnID ?? hold.turnID
+                hold.receiptState = receiptState
+                attempt.receiptObservation = receiptState
+                self.saveHold(hold, for: threadHash)
+                self.persist(attempt)
+                if receiptState == "pending" { self.status = "Muse 仍显示发送中，正在检查原消息" }
             }
             switch receipt {
             case .replied:
                 attempt.outcome = .confirmed
+                attempt.pendingReceipt = nil
                 status = "Muse 已回复「\(message)」"
-            case .registered(let messageIDs, let stillSending):
+            case .registered(let messageIDs, let state):
                 attempt.outcome = .submittedWithoutReceipt
-                if stillSending { attempt.errorCode = "stillSending" }
-                attempt.pendingReceipt = .init(threadHash: Self.receiptThreadHash(thread), messageID: messageIDs[0],
-                                               additionalMessageIDs: Array(messageIDs.dropFirst()))
-                status = stillSending ? "等待超时：Muse 仍显示发送中，尚未确认送达" : "消息已提交，等待 Muse 回执"
+                attempt.errorCode = state == "pending" ? "stillSending" : state
+                if attempt.pendingReceipt == nil {
+                    attempt.pendingReceipt = .init(threadHash: threadHash, messageID: messageIDs[0],
+                                                   additionalMessageIDs: Array(messageIDs.dropFirst()))
+                }
+                status = "本轮等待结束，正在追踪原消息"
             }
         } catch is CancellationError {
             attempt.outcome = .cancelled
-            status = "已停止本轮等待和补发。Muse 已收到的消息仍可能继续执行。"
+            status = "已停止本轮等待。Muse 已收到的消息仍可能继续执行。"
         } catch let error as MuseTriggerError {
             attempt.errorCode = error.code
             attempt.refreshBlocker = error.refreshBlocker
@@ -546,6 +668,14 @@ final class MuseTrigger: ObservableObject {
             attempt.errorCode = "studioError"
             attempt.outcome = .skipped
             status = (scheduled ? "已跳过：" : "") + error.localizedDescription
+        }
+        if attempt.outcome == .confirmed || attempt.outcome == .skipped {
+            if holds[threadHash]?.attemptID == attempt.id { saveHold(nil, for: threadHash) }
+        } else if var hold = holds[threadHash], hold.attemptID == attempt.id {
+            if let code = attempt.errorCode, hold.messageIDs.isEmpty {
+                hold.receiptState = code
+                saveHold(hold, for: threadHash)
+            }
         }
         attempt.endedAt = .now
         // Save the result before collecting optional browser data so it survives a quit.
@@ -562,6 +692,7 @@ final class MuseTrigger: ObservableObject {
 struct MuseTriggerView: View {
     @ObservedObject var trigger: MuseTrigger
     @State private var confirmsSchedule = false
+    @State private var confirmsConversationReady = false
     @State private var confirmsImmediateSend = false
     @State private var immediateText = ""
     @State private var newText = ""
@@ -631,7 +762,7 @@ struct MuseTriggerView: View {
                 Button("在 Chrome 打开已绑定会话", action: trigger.openBoundConversation)
                     .disabled(trigger.thread == nil)
                 Button("发送测试消息") { confirmsTest = true }
-                    .disabled(trigger.thread == nil || trigger.busy || trigger.scheduleRunning)
+                    .disabled(trigger.thread == nil || trigger.busy || trigger.scheduleRunning || trigger.conversationHold != nil)
             }
             if trigger.canCancelSend {
                 Button("停止本次发送", role: .destructive, action: trigger.cancelCurrentSend)
@@ -676,7 +807,7 @@ struct MuseTriggerView: View {
                                 immediateText = message.text
                                 confirmsImmediateSend = true
                             }
-                            .disabled(trigger.thread == nil || trigger.busy || trigger.scheduleRunning || message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .disabled(trigger.thread == nil || trigger.busy || trigger.scheduleRunning || trigger.conversationHold != nil || message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                             Button("删除", role: .destructive) { trigger.removeMessage(id: message.id) }
                                 .disabled(trigger.scheduleRunning)
                         }
@@ -717,14 +848,20 @@ struct MuseTriggerView: View {
                     Text("正在发送首轮")
                 } else if let next = trigger.nextRun {
                     Button("暂停定时触发", action: trigger.stop)
-                    Text("下次发送 \(next.formatted(.dateTime.month().day().hour(.twoDigits(amPM: .omitted)).minute(.twoDigits)))")
+                    Text("\(trigger.conversationHold == nil ? "下次发送" : "下个周期") \(next.formatted(.dateTime.month().day().hour(.twoDigits(amPM: .omitted)).minute(.twoDigits)))")
                 } else {
                     Button("开启定时触发") { confirmsSchedule = true }
                         .disabled(trigger.thread == nil || trigger.busy || trigger.messages.isEmpty || trigger.messages.contains { $0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
                 }
             }
             Button(trigger.launchesAtLogin ? "关闭登录时启动" : "登录时启动 Studio", action: trigger.toggleLaunchAtLogin)
-            Text("每次发送和补发前会切到 Chrome 前台，刷新绑定会话后发送。发送后保留 Chrome 前台。约 2 分钟无回复时尝试补发一次。定时开启期间，Studio 会阻止 Mac 因闲置而睡眠。")
+            Button("启用排程异常通知") { Task { await trigger.enableScheduleNotifications() } }
+            if let hold = trigger.conversationHold, !trigger.busy {
+                Text("\(hold.summary) · 已跳过 \(hold.missedCycles) 个发送周期")
+                    .foregroundStyle(.orange)
+                Button("我已核对原消息，允许继续") { confirmsConversationReady = true }
+            }
+            Text("发送前会切到 Chrome 前台并刷新会话。回执待确认时会暂缓同会话的新提交。定时开启期间，Studio 会阻止 Mac 因闲置而睡眠。")
                 .foregroundStyle(.secondary)
             Text(trigger.status).textSelection(.enabled)
             Divider()
@@ -735,7 +872,12 @@ struct MuseTriggerView: View {
         .confirmationDialog("开启 Muse 定时触发？", isPresented: $confirmsSchedule) {
             Button("开启", action: trigger.start)
         } message: {
-            Text("开启后会立即按列表顺序发送时段内的首轮消息。每条收到 Muse 回复后才会发下一条，全部确认后开始按各自周期计时。\n\n\(scheduleSummary)")
+            Text("开启后会按列表顺序处理时段内的首轮消息。遇到未确认的消息时，排程继续计时并等待原消息的回执。\n\n\(scheduleSummary)")
+        }
+        .confirmationDialog("允许发送后续命令？", isPresented: $confirmsConversationReady) {
+            Button("允许继续", action: trigger.confirmConversationReady)
+        } message: {
+            Text("请先确认 Muse 中的原任务已经结束或可以安全开始下一轮。")
         }
         .onChange(of: trigger.thread) { _ in editingConversation = false }
         .confirmationDialog("发送 Muse 连通性测试？", isPresented: $confirmsTest) {
@@ -801,6 +943,9 @@ struct MuseTriggerView: View {
         VStack(alignment: .leading, spacing: 3) {
             Text(record.summaryResult)
                 .foregroundStyle(record.isFailure ? Color.orange : Color.secondary)
+            if let detail = record.deliveryDetail {
+                Text(detail).font(.caption).foregroundStyle(.secondary)
+            }
             if let summary = record.foregroundSummary {
                 Text(summary).font(.caption).foregroundStyle(.secondary)
             }
@@ -869,6 +1014,13 @@ private struct MuseDailyWindowEditor: View {
     }
 }
 
+private final class MuseNotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async
+        -> UNNotificationPresentationOptions {
+        [.banner, .list]
+    }
+}
+
 private struct MuseTriggerError: LocalizedError {
     let reason: String
     let submitted: Bool
@@ -889,12 +1041,13 @@ private struct MuseTriggerError: LocalizedError {
 private struct MuseBrowser: Sendable {
     enum Receipt {
         case replied
-        case registered(messageIDs: [String], stillSending: Bool)
+        case registered(messageIDs: [String], state: String)
     }
 
     private struct BrowserReceipt: Decodable {
         let state: String
         let messageID: String
+        let turnID: String?
         let messageIDs: [String]
         let hasReply: Bool
     }
@@ -906,9 +1059,8 @@ private struct MuseBrowser: Sendable {
         var before: [String] = []
         var id = ""
         var matchID: String?
+        var turnID: String?
         var previousPage: String?
-        var allowMultiple = false
-        var retryInForeground = false
         var dailyWindow: MuseDailyWindow?
         var timeZone: String?
     }
@@ -932,7 +1084,7 @@ private struct MuseBrowser: Sendable {
     func send(_ message: String, to path: String, attemptID: UUID, dailyWindow: MuseDailyWindow?,
               checkpoint: (MuseDeliveryAttempt.Phase) -> Void,
               recordForeground: (MuseForegroundDiagnostic) -> Void,
-              onStillSending: () -> Void) async throws -> Receipt {
+              observeReceipt: (String?, String?, String) -> Void) async throws -> Receipt {
         let normalized = message.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
         func inWindow() -> Bool { dailyWindow?.contains(.now) ?? true }
         func ensureForeground(force: Bool, beforeDeadline: ContinuousClock.Instant? = nil) async throws {
@@ -1040,105 +1192,51 @@ private struct MuseBrowser: Sendable {
         }
 
         checkpoint(.waitingForReceipt)
-        let started = ContinuousClock.now
-        var retryAt = started.advanced(by: .seconds(120))
-        var deadline = started.advanced(by: .seconds(180))
-        var retryAttempted = false
-        var retryRefreshAttempted = false
+        let deadline = ContinuousClock.now.advanced(by: .seconds(180))
         var lastReceipt: BrowserReceipt?
-        var showedStillSending = false
         var receiptErrorCode = submitErrorCode
         var request = Command(mode: "receipt", path: path, message: normalized, before: before)
-        while !Task.isCancelled {
-            do {
-                let output = try await evaluate(request)
-                if let receipt = try? JSONDecoder().decode(BrowserReceipt.self, from: Data(output.utf8)) {
-                    if !request.allowMultiple { request.matchID = receipt.messageID }
-                    lastReceipt = receipt
-                    receiptErrorCode = nil
-                    if receipt.state == "pending" && !showedStillSending {
-                        showedStillSending = true
-                        onStillSending()
-                    }
-                } else if ["offline", "missing", "duplicate", "wrongThread", "chatMissing"].contains(output) {
-                    receiptErrorCode = output
-                }
-            } catch {
-                receiptErrorCode = (error as? MuseTriggerError)?.code ?? "receiptReadFailed"
-            }
+        while ContinuousClock.now < deadline {
             try Task.checkCancellation()
-            let now = ContinuousClock.now
-            if lastReceipt?.state == "received", lastReceipt?.hasReply == true { return .replied }
-            if lastReceipt?.state == "deliveryUnconfirmed" {
-                retryAt = min(retryAt, now.advanced(by: .seconds(45)))
-            }
-            if !retryRefreshAttempted, inWindow(), now >= retryAt, now < deadline,
-               let state = try? await evaluate(Command(mode: "check", path: path)),
-               ["ready", "chatMissing", "editorMissing", "offline", "missing"].contains(state) {
-                try Task.checkCancellation()
-                retryRefreshAttempted = true
-                let retryID = id + "-retry"
-                do {
-                    try await ensureForeground(force: true, beforeDeadline: deadline)
-                    try await refreshBeforeSending(path: path, dailyWindow: dailyWindow, beforeDeadline: deadline,
-                                                   message: normalized, retryBefore: before,
-                                                   checkpoint: checkpoint)
-                    try Task.checkCancellation()
-                    _ = try await prepare(normalized, path: path, id: retryID, retryBefore: before)
-                    try await ensureForeground(force: false, beforeDeadline: deadline)
-                    try Task.checkCancellation()
-                    checkpoint(.retrying)
-                    _ = try await submit(normalized, path: path, id: retryID, retryBefore: before, dailyWindow: dailyWindow)
-                    retryAttempted = true
-                    checkpoint(.retrySubmitted)
-                } catch let error as MuseTriggerError where error.submitted {
-                    retryAttempted = true
-                    checkpoint(.retryUncertain)
-                } catch {
-                    _ = try? await evaluate(Command(mode: "clear", path: path, id: retryID))
-                    try Task.checkCancellation()
+            do {
+                let output = try await evaluate(request, deadline: deadline)
+                if let receipt = try? JSONDecoder().decode(BrowserReceipt.self, from: Data(output.utf8)) {
+                    request.matchID = receipt.messageID
+                    lastReceipt = receipt
+                    observeReceipt(receipt.messageID, receipt.turnID, receipt.state)
+                    if receipt.state == "received", receipt.hasReply { return .replied }
+                } else {
+                    receiptErrorCode = output == "waiting" ? "receiptMissing" : output
                 }
-                if retryAttempted {
-                    request.allowMultiple = true
-                    request.matchID = nil
-                    deadline = max(deadline, ContinuousClock.now.advanced(by: .seconds(60)))
-                }
+            } catch let error as MuseTriggerError {
+                receiptErrorCode = error.code
+            } catch {
+                receiptErrorCode = "receiptReadFailed"
             }
-            if now >= deadline { break }
-            try? await Task.sleep(for: .seconds(2))
-        }
-        try Task.checkCancellation()
-        if lastReceipt?.state == "deliveryUnconfirmed" {
-            throw error(for: "deliveryUnconfirmed", maySubmit: true)
+            try await Task.sleep(until: min(deadline, ContinuousClock.now.advanced(by: .seconds(2))), clock: .continuous)
         }
         if let lastReceipt, !lastReceipt.messageIDs.isEmpty {
-            return .registered(messageIDs: lastReceipt.messageIDs, stillSending: lastReceipt.state == "pending")
+            return .registered(messageIDs: lastReceipt.messageIDs, state: lastReceipt.state)
         }
-        if let receiptErrorCode {
-            throw MuseTriggerError("无法读取 Muse 的回执。", submitted: true, code: receiptErrorCode)
-        }
-        throw error(for: "unconfirmed", maySubmit: true)
+        let code = receiptErrorCode ?? "receiptMissing"
+        observeReceipt(nil, nil, code)
+        throw MuseTriggerError("无法读取 Muse 的回执。", submitted: true, code: code)
     }
 
     private func refreshBeforeSending(path: String, dailyWindow: MuseDailyWindow?,
-                                      beforeDeadline: ContinuousClock.Instant? = nil,
-                                      message: String = "", retryBefore: [String]? = nil,
                                       checkpoint: (MuseDeliveryAttempt.Phase) -> Void) async throws {
         try Task.checkCancellation()
         guard dailyWindow?.contains(.now) != false else { throw error(for: "outsideWindow") }
         checkpoint(.refreshingBrowser)
         let started = ContinuousClock.now
-        let waitUntil = started.advanced(by: .seconds(60))
-        let deadline = min(waitUntil, beforeDeadline ?? waitUntil)
+        let deadline = started.advanced(by: .seconds(60))
         let retryAfter = started.advanced(by: .seconds(8))
         let prefix = "reloaded:"
-        let command = Command(mode: "refresh", path: path, message: message, before: retryBefore ?? [],
-                              retryInForeground: retryBefore != nil)
+        let command = Command(mode: "refresh", path: path)
         let result = try await evaluate(command, deadline: deadline)
         guard result.hasPrefix(prefix) else { throw error(for: result) }
         var previousPage = "ready:" + String(result.dropFirst(prefix.count))
-        let pageState = Command(mode: "refreshState", path: path, message: message, before: retryBefore ?? [],
-                                retryInForeground: retryBefore != nil)
+        let pageState = Command(mode: "refreshState", path: path)
         var lastBlocker = "pageNotReady"
         var didRetry = false
         while ContinuousClock.now < deadline {
@@ -1149,8 +1247,7 @@ private struct MuseBrowser: Sendable {
                 try Task.checkCancellation()
                 if !didRetry, state == "navigationError" || (state == previousPage && ContinuousClock.now >= retryAfter) {
                     guard dailyWindow?.contains(.now) != false else { throw error(for: "outsideWindow") }
-                    let retry = Command(mode: "refreshRetry", path: path, message: message, before: retryBefore ?? [],
-                                        previousPage: previousPage, retryInForeground: retryBefore != nil)
+                    let retry = Command(mode: "refreshRetry", path: path, previousPage: previousPage)
                     didRetry = true
                     state = try await evaluate(retry, deadline: deadline)
                     if state == "pageLoading" { didRetry = false }
@@ -1164,10 +1261,10 @@ private struct MuseBrowser: Sendable {
                     checkpoint(.browserRefreshed)
                     return
                 }
-                if ["draft", "duplicate", "alreadyReplied"].contains(state) { throw error(for: state) }
+                if ["draft", "duplicate"].contains(state) { throw error(for: state) }
                 lastBlocker = state == previousPage ? "oldDocument" : state
             } catch let error as MuseTriggerError {
-                if ["draft", "duplicate", "alreadyReplied", "outsideWindow", "appleEventsDenied", "chromeScriptingDisabled"].contains(error.code) {
+                if ["draft", "duplicate", "outsideWindow", "appleEventsDenied", "chromeScriptingDisabled"].contains(error.code) {
                     throw error
                 }
                 lastBlocker = error.code
@@ -1178,9 +1275,8 @@ private struct MuseBrowser: Sendable {
         throw MuseTriggerError("刷新后 Muse 会话超时未就绪，本次未发送。", code: "refreshTimedOut", refreshBlocker: lastBlocker)
     }
 
-    private func prepare(_ message: String, path: String, id: String, retryBefore: [String]? = nil) async throws -> [String] {
-        let command = Command(mode: "prepare", path: path, message: message, before: retryBefore ?? [],
-                              id: id, retryInForeground: retryBefore != nil)
+    private func prepare(_ message: String, path: String, id: String) async throws -> [String] {
+        let command = Command(mode: "prepare", path: path, message: message, id: id)
         let result = try await evaluate(command)
         let prefix = "prepared:"
         guard result.hasPrefix(prefix),
@@ -1189,15 +1285,19 @@ private struct MuseBrowser: Sendable {
         return ids
     }
 
-    private func submit(_ message: String, path: String, id: String, retryBefore: [String]? = nil,
-                        dailyWindow: MuseDailyWindow?) async throws -> [String] {
+    private func submit(_ message: String, path: String, id: String, dailyWindow: MuseDailyWindow?) async throws -> [String] {
         guard dailyWindow?.contains(.now) ?? true else { throw error(for: "outsideWindow") }
-        let command = Command(mode: "submit", path: path, message: message, before: retryBefore ?? [],
-                              id: id, retryInForeground: retryBefore != nil, dailyWindow: dailyWindow,
+        let command = Command(mode: "submit", path: path, message: message, id: id, dailyWindow: dailyWindow,
                               timeZone: dailyWindow == nil ? nil : TimeZone.autoupdatingCurrent.identifier)
         let result = try await evaluate(command, maySubmit: true)
         let prefix = "submitted:"
-        guard result.hasPrefix(prefix) else { throw error(for: result) }
+        guard result.hasPrefix(prefix) else {
+            // These explicit browser results all return before clicking Send.
+            let rejected = ["offline", "missing", "duplicate", "wrongThread", "background", "chatMissing", "editorMissing",
+                            "draftChanged", "writeFailed", "working", "sendMissing", "outsideWindow", "navigationError"]
+            guard rejected.contains(result) else { throw error(for: "unconfirmed", maySubmit: true) }
+            throw error(for: result)
+        }
         guard let ids = try? JSONDecoder().decode([String].self, from: Data(result.dropFirst(prefix.count).utf8)) else {
             throw error(for: "unconfirmed", maySubmit: true)
         }
@@ -1240,19 +1340,14 @@ private struct MuseBrowser: Sendable {
         }
     }
 
-    func followup(path: String, messageIDs: [String]) async -> [String: String] {
-        guard let result = try? await evaluate(Command(mode: "followup", path: path, before: messageIDs)) else { return [:] }
+    func followup(path: String, messageIDs: [String], turnID: String?) async -> [String: String] {
+        guard let result = try? await evaluate(Command(mode: "followup", path: path, before: messageIDs, turnID: turnID)) else { return [:] }
         return (try? JSONDecoder().decode([String: String].self, from: Data(result.utf8))) ?? [:]
     }
 
     func diagnostics(for attemptID: UUID, path: String) async -> MuseBrowserDiagnostics? {
-        for id in [attemptID.uuidString + "-retry", attemptID.uuidString] {
-            if let result = try? await evaluate(Command(mode: "diagnostics", path: path, id: id)),
-               let decoded = try? JSONDecoder().decode(MuseBrowserDiagnostics.self, from: Data(result.utf8)) {
-                return decoded
-            }
-        }
-        return nil
+        guard let result = try? await evaluate(Command(mode: "diagnostics", path: path, id: attemptID.uuidString)) else { return nil }
+        return try? JSONDecoder().decode(MuseBrowserDiagnostics.self, from: Data(result.utf8))
     }
 
     private func evaluate(_ command: Command, maySubmit: Bool = false, deadline: ContinuousClock.Instant? = nil) async throws -> String {
@@ -1327,7 +1422,6 @@ private struct MuseBrowser: Sendable {
         case "working": MuseTriggerError("Muse 正在执行任务", code: "working")
         case "draft": MuseTriggerError("Muse 会话里已有未提交的草稿", code: "draft")
         case "draftChanged": MuseTriggerError("Muse 会话的草稿已变化，未提交", code: "draftChanged")
-        case "alreadyReplied": MuseTriggerError("Muse 已回复本轮消息", code: "alreadyReplied")
         case "writeFailed": MuseTriggerError("Muse 输入框未接收消息，未提交", code: "writeFailed")
         case "deliveryUnconfirmed": MuseTriggerError("Muse 显示「Delivery not confirmed」。请先核对会话，再决定是否重发。", submitted: maySubmit, code: "deliveryUnconfirmed")
         case "unconfirmed": MuseTriggerError("无法确认消息是否送达。请先核对会话，再决定是否重发。", submitted: maySubmit, code: "unconfirmed")

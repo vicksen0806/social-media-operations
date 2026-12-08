@@ -57,10 +57,12 @@ struct MuseDeliveryAttempt: Codable, Identifiable {
     var foregroundDiagnostics: [MuseForegroundDiagnostic]?
     var pendingReceipt: PendingReceipt?
     var reconciledAt: Date?
+    var receiptObservation: String?
+    var threadHash: String?
 
     private enum CodingKeys: String, CodingKey {
         case id, source, scheduleNumber, startedAt, checkpoints, outcome, endedAt, errorCode, browser
-        case pendingReceipt, reconciledAt, refreshBlocker, foregroundDiagnostics
+        case pendingReceipt, reconciledAt, refreshBlocker, foregroundDiagnostics, receiptObservation, threadHash
     }
 
     init(source: Source, scheduleNumber: Int?, startedAt: Date = .now) {
@@ -112,6 +114,28 @@ struct MuseDeliveryAttempt: Codable, Identifiable {
             return "系统重新激活后，已取得 Muse 网页焦点"
         }
         return nil
+    }
+
+    var deliveryDetail: String? {
+        if let refreshBlocker {
+            let reason: String
+            switch refreshBlocker {
+            case "oldDocument", "pageLoading": reason = "页面尚未完成刷新"
+            case "chatMissing", "editorMissing", "pageNotReady", "working": reason = "Muse 会话尚未就绪"
+            case "navigationError": reason = "浏览器页面加载失败"
+            default: reason = "Chrome 检查返回 \(refreshBlocker)"
+            }
+            return reason
+        }
+        guard outcome == .submittedWithoutReceipt || outcome == .deliveryUnconfirmed,
+              let receiptObservation else { return nil }
+        switch receiptObservation {
+        case "pending": return "已记录原消息 ID，等待回执期间跳过补发"
+        case "registered", "received": return "已有原消息记录，未检测到回复"
+        case "deliveryUnconfirmed": return "Muse 标记未确认送达，保留原消息供核对"
+        case "receiptMissing": return "网页未返回可匹配的消息"
+        default: return "回执检查返回 \(receiptObservation)"
+        }
     }
 
     var summaryResult: String {

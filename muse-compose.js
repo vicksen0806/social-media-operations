@@ -15,16 +15,16 @@ function museMatchingRows(chat, request) {
 
 function museReceipt(chat, request) {
     const matches = museMatchingRows(chat, request);
-    if (!matches.length || (!request.allowMultiple && matches.length !== 1)) return "waiting";
-
-    const receipts = matches.map(row => ({
+    if (matches.length !== 1) return "waiting";
+    const row = matches[0];
+    const messageID = row.dataset.messageId;
+    return JSON.stringify({
         state: museReceiptForRow(chat, row),
-        messageID: row.dataset.messageId,
+        messageID,
+        messageIDs: [messageID],
+        turnID: row.dataset.messageTurnId,
         hasReply: museHasReply(row),
-    }));
-    const best = receipts.find(receipt => receipt.state === "received" && receipt.hasReply) ??
-        receipts.findLast(receipt => receipt.state !== "deliveryUnconfirmed") ?? receipts.at(-1);
-    return JSON.stringify({...best, messageIDs: receipts.map(receipt => receipt.messageID)});
+    });
 }
 
 function museReceiptForRow(chat, row) {
@@ -57,13 +57,20 @@ function museHasReply(row) {
     return false;
 }
 
-function museFollowup(chat, ids) {
+function museFollowup(chat, ids, turnID) {
     const requested = new Set(ids);
-    const matches = [...chat.querySelectorAll(museUserRow)].filter(row => requested.has(row.dataset.messageId));
-    return JSON.stringify(Object.fromEntries(matches.map(row => {
+    const rows = [...chat.querySelectorAll(museUserRow)];
+    const status = row => {
         const state = museReceiptForRow(chat, row);
-        return [row.dataset.messageId, state === "received" && museHasReply(row) ? "replied" : state];
-    })));
+        return state === "received" && museHasReply(row) ? "replied" : state;
+    };
+    const matches = rows.filter(row => requested.has(row.dataset.messageId));
+    const result = Object.fromEntries(matches.map(row => [row.dataset.messageId, status(row)]));
+    if (turnID) {
+        const turnRows = rows.filter(row => row.dataset.messageTurnId === turnID);
+        if (turnRows.length === 1) result["@turn"] = status(turnRows[0]);
+    }
+    return JSON.stringify(result);
 }
 
 const museTraceKey = "__studioMuseDeliveryTrace";
@@ -165,7 +172,7 @@ function museCompose(request) {
     const chat = document.querySelector('[aria-label="Chat messages"]');
     if (!chat) return "chatMissing";
     if (request.mode === "receipt") return museReceipt(chat, request);
-    if (request.mode === "followup") return museFollowup(chat, request.before);
+    if (request.mode === "followup") return museFollowup(chat, request.before, request.turnID);
 
     const editableSelector = 'textarea, [contenteditable="true"], [contenteditable="plaintext-only"]';
     const editors = [...document.querySelectorAll(editableSelector)].filter(element =>
@@ -193,10 +200,6 @@ function museCompose(request) {
         if (readEditor()) return "draft";
         if (activeTask) return "working";
         if (request.mode === "check") return "ready";
-        if (request.retryInForeground &&
-            museMatchingRows(chat, request).some(row => museReceiptForRow(chat, row) === "received" && museHasReply(row))) {
-            return "alreadyReplied";
-        }
         return "ready:" + performance.timeOrigin;
     }
 
@@ -214,13 +217,6 @@ function museCompose(request) {
                 editor.innerText = text;
                 editor.dispatchEvent(new InputEvent("input", {bubbles: true, data: text, inputType: "insertText"}));
             }
-        }
-    }
-
-    if (request.retryInForeground && ["prepare", "submit"].includes(request.mode)) {
-        if (document.visibilityState !== "visible") return "background";
-        if (museMatchingRows(chat, request).some(row => museReceiptForRow(chat, row) === "received" && museHasReply(row))) {
-            return "alreadyReplied";
         }
     }
 
