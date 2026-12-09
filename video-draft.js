@@ -378,6 +378,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
         const deadline = Date.now() + 900000;
         let overseasCoverTried = false;
         let instagramFocused = false;
+        let instagramPreviewFocused = false;
         let facebookTopicsChecked = false;
         let facebookTopicWarning = null;
         const earlyTasks = draft.platform === "x" || overseas ? [] : [
@@ -415,6 +416,15 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                     }, {temporary: true});
                 }
                 delay(0.5);
+                continue;
+            }
+            if (result === "instagram-preview-stalled") {
+                showStage("等待 Instagram 视频预览");
+                if (!instagramPreviewFocused) withForeground(() => {
+                    instagramPreviewFocused = true;
+                    waitFor(() => poll("instagram-review-ready") === "available", 4500);
+                }, {temporary: true});
+                delay(0.35);
                 continue;
             }
             if (result === "advance-composer") {

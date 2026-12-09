@@ -59,6 +59,7 @@
         return overseas.youtubeVisibility(fields.youtubePublish ||= {}, draft.youtubeMadeForKids, true);
     }
     if (mode === "manual-post-ready") return overseas?.manualPost() ? "available" : "wait";
+    if (mode === "instagram-review-ready") return overseas?.instagramReviewReady() ? "available" : "wait";
     if (mode === "facebook-handoff-ready") {
         return draft.platform === "facebook" && saved === "transferring" &&
             document.visibilityState === "visible" && document.hasFocus() &&
@@ -1352,7 +1353,12 @@
     }
     if (draft.platform === "tiktok" && !overseas.tiktokUploadReady()) return "editable";
     if (youtube && !youtubeUploadComplete) return "editable";
-    if (overseas?.instagramReviewReady() || ["facebook", "tiktok"].includes(draft.platform)) {
+    if (draft.platform === "instagram" && !overseas.instagramReviewReady()) {
+        if (!overseas.manualPost()) return "editable";
+        fields.instagramFinalReviewAt ??= Date.now();
+        return Date.now() - fields.instagramFinalReviewAt >= 3500 ? "instagram-preview-stalled" : "editable";
+    }
+    if (["instagram", "facebook", "tiktok"].includes(draft.platform)) {
         store("ready");
         return "ready";
     }
