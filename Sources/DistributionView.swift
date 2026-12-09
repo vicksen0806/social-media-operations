@@ -598,10 +598,6 @@ struct DistributionView: View {
             let schedule: DistributionSchedule?
             if let preset {
                 do {
-                    if let zone = preset.zone {
-                        for destination in queue { stages[destination] = "正在确认" + zone.title }
-                        try await SystemTimeZoneService.ensure(zone)
-                    }
                     try Task.checkCancellation()
                     let now = Date.now
                     guard let date = preset == .custom ? customDate :

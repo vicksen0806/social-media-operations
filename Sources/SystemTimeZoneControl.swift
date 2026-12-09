@@ -4,7 +4,7 @@ import SwiftUI
 import XPC
 
 @MainActor
-enum SystemTimeZoneService {
+private enum SystemTimeZoneService {
     static var service: SMAppService {
         SMAppService.daemon(plistName: helperIdentifier + ".plist")
     }
@@ -54,7 +54,7 @@ enum SystemTimeZoneService {
         NSTimeZone.resetSystemTimeZone()
         guard DistributionTimeZone.current != zone else { return }
         guard service.status == .enabled else {
-            throw DistributionError.message("请在页面下方启用并授权时区切换，再分发。")
+            throw DistributionError.message("请先启用并授权系统时区切换。")
         }
         try Task.checkCancellation()
         try await apply(zone)
