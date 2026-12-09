@@ -5,12 +5,20 @@ import XPC
 
 @MainActor
 private enum SystemTimeZoneService {
+    enum ConnectionError: LocalizedError {
+        case unavailable
+
+        var errorDescription: String? {
+            "无法与当前版本的时区助手建立连接。请点「重新连接时区服务」后再试。"
+        }
+    }
+
     static var service: SMAppService {
         SMAppService.daemon(plistName: helperIdentifier + ".plist")
     }
 
     private static var helperIdentifier: String {
-        Bundle.main.bundleIdentifier.map { $0 + ".timezone" } ?? ""
+        Bundle.main.object(forInfoDictionaryKey: "StudioTimeZoneHelperIdentifier") as? String ?? ""
     }
 
     private static func apply(_ zone: DistributionTimeZone) async throws {
@@ -41,10 +49,14 @@ private enum SystemTimeZoneService {
         xpc_dictionary_set_string(request, "zone", zone.rawValue)
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             xpc_connection_send_message_with_reply(connection, request, nil) { reply in
-                if xpc_get_type(reply) == XPC_TYPE_DICTIONARY, xpc_dictionary_get_bool(reply, "completed") {
+                guard xpc_get_type(reply) == XPC_TYPE_DICTIONARY else {
+                    continuation.resume(throwing: ConnectionError.unavailable)
+                    return
+                }
+                if xpc_dictionary_get_bool(reply, "completed") {
                     continuation.resume()
                 } else {
-                    continuation.resume(throwing: DistributionError.message("时区服务未能完成切换。"))
+                    continuation.resume(throwing: DistributionError.message("macOS 未能设置系统时区。请检查「日期与时间」设置后重试。"))
                 }
             }
         }
@@ -73,6 +85,7 @@ struct SystemTimeZoneControl: View {
 
     @State private var current = DistributionTimeZone.current
     @State private var serviceStatus: SMAppService.Status = .notRegistered
+    @State private var needsReconnect = false
     @State private var alert: String?
 
     var body: some View {
@@ -92,6 +105,10 @@ struct SystemTimeZoneControl: View {
             .disabled(switching || serviceStatus != .enabled)
             if serviceStatus != .enabled {
                 Button(serviceStatus == .requiresApproval ? "打开授权设置" : "启用一键切换", action: enableService)
+                    .disabled(switching)
+            } else if needsReconnect {
+                Button("重新连接时区服务", action: reconnectService)
+                    .disabled(switching)
             }
             if switching {
                 ProgressView().controlSize(.small).accessibilityLabel("正在切换系统时区")
@@ -139,6 +156,26 @@ struct SystemTimeZoneControl: View {
         }
     }
 
+    private func reconnectService() {
+        guard !switching else { return }
+        switching = true
+        Task {
+            defer {
+                switching = false
+                serviceStatus = service.status
+            }
+            do {
+                if service.status == .enabled {
+                    try await service.unregister()
+                }
+                enableService()
+                needsReconnect = false
+            } catch {
+                alert = "无法重新连接时区服务。\n\(error.localizedDescription)"
+            }
+        }
+    }
+
     private func switchTo(_ zone: DistributionTimeZone) {
         guard !switching else { return }
         refresh()
@@ -151,6 +188,7 @@ struct SystemTimeZoneControl: View {
             }
             do {
                 try await SystemTimeZoneService.ensure(zone)
+                needsReconnect = false
                 refresh()
                 if current != zone {
                     alert = "系统仍未使用\(zone.title)。请检查「日期与时间」设置后重试。"
@@ -158,6 +196,9 @@ struct SystemTimeZoneControl: View {
             } catch {
                 refresh()
                 if current != zone {
+                    if error is SystemTimeZoneService.ConnectionError {
+                        needsReconnect = true
+                    }
                     alert = "切换到\(zone.title)失败。\n\(error.localizedDescription)"
                 }
             }

@@ -35,7 +35,7 @@ if [[ ! "$signing_sha1" =~ ^[0-9A-Fa-f]{40}$ ]]; then
   exit 2
 fi
 app_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")
-helper_id="$app_id.timezone"
+helper_id="$app_id.timezone.v2"
 client_requirement="identifier \"$app_id\" and certificate leaf = H\"$signing_sha1\""
 helper_requirement="identifier \"$helper_id\" and certificate leaf = H\"$signing_sha1\""
 helper="$app/Contents/MacOS/TimeZoneHelper"
@@ -58,6 +58,7 @@ cat > "$stage/app.entitlements" <<'PLIST'
 </dict></plist>
 PLIST
 /usr/bin/plutil -insert StudioTimeZoneHelperRequirement -string "$helper_requirement" "$app/Contents/Info.plist"
+/usr/bin/plutil -insert StudioTimeZoneHelperIdentifier -string "$helper_id" "$app/Contents/Info.plist"
 client_requirement_literal="${client_requirement//\"/\\\"}"
 clang -fobjc-arc -fblocks -Wall -Wextra -Werror -O2 -mmacosx-version-min=13.0 \
   "-DSTUDIO_ZONE_HELPER_ID=\"$helper_id\"" \
