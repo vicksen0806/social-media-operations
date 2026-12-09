@@ -71,8 +71,12 @@ private enum PrivateTool: String {
 struct StudioApp: App {
     private var windowTitle: String {
         let title = PrivateTool.current.title
-        guard let beta = Bundle.main.object(forInfoDictionaryKey: "StudioBetaNumber") as? String else { return title }
-        return title + " Beta " + beta
+        if let beta = Bundle.main.object(forInfoDictionaryKey: "StudioBetaNumber") as? String {
+            return title + " Beta " + beta
+        }
+        guard let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+              !version.isEmpty else { return title }
+        return title + " " + version
     }
 
     var body: some Scene {
