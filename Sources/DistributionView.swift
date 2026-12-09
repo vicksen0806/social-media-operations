@@ -218,7 +218,15 @@ struct DistributionView: View {
         } message: {
             Text(scheduleChoiceMessage)
         }
-        .onChange(of: topicInputs) { _ in resetResults() }
+        .onChange(of: topicInputs) { _ in if !running { resetResults() } }
+        .onChange(of: focusedTopic) { current in
+            for platform in platforms where platform != current && platform != .x {
+                guard let input = topicInputs[platform],
+                      let normalized = try? PublicationTopics.normalizedInput(input, for: platform),
+                      input != normalized else { continue }
+                topicInputs[platform] = normalized
+            }
+        }
         .onChange(of: scheduleEnabled) { enabled in
             if enabled && scheduledDate <= .now { scheduledDate = .now.addingTimeInterval(3600) }
             resetResults()
@@ -376,8 +384,8 @@ struct DistributionView: View {
             if let issue = topicIssue(for: platform) {
                 Text(issue).font(.caption).foregroundStyle(.red)
             } else if platform == .douyin,
-                      let topics = try? PublicationTopics(topicInputs[platform, default: ""]),
-                      topics.names.count > 5 {
+                      let topics = try? PublicationTopics.names(from: topicInputs[platform, default: ""], for: platform),
+                      topics.count > 5 {
                 Text("抖音只添加前 5 个话题。").font(.caption).foregroundStyle(.secondary)
             }
             if account(platform).wrappedValue != .none, let issue = issue(for: platform) {

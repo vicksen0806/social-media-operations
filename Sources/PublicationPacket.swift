@@ -29,16 +29,27 @@ struct PublicationTopics: Sendable {
     }
 
     static func routed(_ inputs: [VideoDraftPlatform: String], to platform: VideoDraftPlatform) throws -> [String]? {
-        let input = inputs[platform, default: ""]
-        // A hash between valid name characters also separates topics in the dedicated field.
-        let separated = platform.isOverseas ? input.replacingOccurrences(
-            of: #"(?<=[\p{L}\p{M}\p{N}_])[#＃](?=[\p{L}\p{M}\p{N}_])"#,
-            with: " #", options: .regularExpression
-        ) : input
-        let names = try PublicationTopics(separated).names
+        let names = try names(from: inputs[platform, default: ""], for: platform)
         if platform == .bilibili, names.count > 10 { throw DistributionError.message("B 站最多添加 10 个标签。") }
         guard !names.isEmpty else { return platform == .bilibili ? [] : nil }
         return platform == .douyin ? Array(names.prefix(5)) : names
+    }
+
+    static func names(from input: String, for platform: VideoDraftPlatform) throws -> [String] {
+        if platform == .x { return try PublicationTopics(input).names }
+        let separated = input
+            .replacingOccurrences(of: #"[#＃]\h+(?=[\p{L}\p{M}\p{N}_])"#, with: "#", options: .regularExpression)
+            .replacingOccurrences(of: #"(?<=[\p{L}\p{M}\p{N}_])[#＃](?=[\p{L}\p{M}\p{N}_])"#,
+                                  with: " #", options: .regularExpression)
+        let names = try PublicationTopics(separated).names
+        guard platform.isOverseas else { return names }
+        var seen = Set<String>()
+        return names.map { $0.lowercased() }.filter { seen.insert($0).inserted }
+    }
+
+    static func normalizedInput(_ input: String, for platform: VideoDraftPlatform) throws -> String {
+        let prefix = platform == .bilibili ? "" : "#"
+        return try names(from: input, for: platform).map { prefix + $0 }.joined(separator: " ")
     }
 
     static func formattedCaption(_ source: String, for platform: VideoDraftPlatform) -> String {
