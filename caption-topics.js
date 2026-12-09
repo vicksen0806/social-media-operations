@@ -151,7 +151,11 @@ const captionTopics = (() => {
             const confirmed = actual === compare(expected) &&
                 (facebook ? native.includes(topicMatching.folded(pending.selected.name)) :
                     actual !== compare(typed) || !options(editor, platform, visible, enabled).length);
-            if (confirmed) finish(expected, pending.selected);
+            if (confirmed) {
+                const applied = [...text.matchAll(hashtag)].at(-1)?.[0];
+                const name = applied ? topicMatching.name(applied) : pending.selected.name;
+                finish(expected, {...pending.selected, name});
+            }
             else if (now - pending.clickedAt > 2600) {
                 if (actual !== compare(typed)) return "caption-topics-copy-changed";
                 return skip();
@@ -165,7 +169,7 @@ const captionTopics = (() => {
         const rows = options(editor, platform, visible, enabled);
         pending.create ||= topicMatching.offersCreation(next.name, rows);
         const reserved = flow.used.concat(plan.steps.filter(step => step.name !== next.name).map(step => step.name));
-        const candidate = topicMatching.choose(next.name, rows, {reserved, creationSeen: pending.create});
+        const candidate = topicMatching.choose(next.name, rows, {reserved});
         const stable = topicMatching.ready(pending, rows, elapsed, facebook ? 850 : 600);
         if (candidate && stable && (candidate.tier === 0 || elapsed >= 1400)) {
             pending.selected = candidate;

@@ -42,14 +42,14 @@ const topicMatching = (() => {
         return {value, views, label: match[0].trim().replace(/^[^\d]+/, "")};
     }
 
-    function choose(requested, candidates, {near = true, reserved = [], creationSeen = false} = {}) {
-        const maxTier = !near ? 0 : creationSeen || offersCreation(requested, candidates) ? 1 : 2;
+    function choose(requested, candidates, {near = true, reserved = []} = {}) {
+        const maxTier = near ? 2 : 0;
         const used = new Set(reserved.map(folded));
         const ranked = candidates.filter(item => item.name && !item.create && !used.has(folded(item.name)))
             .map(item => ({...item, tier: tier(requested, item.name), count: popularity(item.metrics, item.name)}))
             .filter(item => item.tier <= maxTier);
-        const bestTier = Math.min(...ranked.map(item => item.tier));
-        const eligible = ranked.filter(item => item.tier === bestTier);
+        const exact = ranked.filter(item => item.tier === 0);
+        const eligible = exact.length ? exact : ranked;
         const views = eligible.some(item => item.count?.views);
         const count = item => item.count && item.count.views === views ? item.count.value : -1;
         return eligible.sort((a, b) => count(b) - count(a))[0];
@@ -66,7 +66,7 @@ const topicMatching = (() => {
 
     function receipt(requested, selected, prefix = "#") {
         return requested === selected.name ? null :
-            prefix + requested + " → " + prefix + selected.name +
+            "无完全同名，已用推荐 " + prefix + requested + " → " + prefix + selected.name +
             (selected.count ? "（" + selected.count.label + "）" : "");
     }
 
@@ -80,7 +80,8 @@ const topicMatching = (() => {
     }
 
     function skipped(requested, candidates, prefix = "#") {
-        return prefix + name(requested) + (offersCreation(requested, candidates) ? "（平台仅提供新建）" : (prefix ? "（未确认已有话题）" : "（未确认已有标签）"));
+        return prefix + name(requested) + (offersCreation(requested, candidates)
+            ? "（原词仅可新建，未找到可用的已有推荐）" : "（未找到同名或可用的已有推荐）");
     }
 
     function candidates(rows, {visible, enabled, control = row => row, label} = {}) {

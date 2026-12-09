@@ -88,8 +88,8 @@ function prepare([payloadPath,editorPath,token,profile]) {
         if (step("verify") === "ready") {
             const receipt = JSON.parse(evaluate("const topics=window.__cwXTopics; return JSON.stringify({notes:topics?.notes,warnings:topics?.missing});"));
             const status = fillSchedule(payload.schedule);
-            if (receipt.warnings?.length) throw Error("草稿已带入。已跳过 " + receipt.warnings.join("、") + "。");
-            return [status, ...(receipt.notes || [])].join("\n");
+            return [status, ...(receipt.notes || []).map(note => "TOPIC " + note),
+                ...(receipt.warnings || []).map(note => "TOPIC 已跳过 " + note)].join("\n");
         }
         delay(0.25);
     }

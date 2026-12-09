@@ -56,6 +56,7 @@ struct DistributionView: View {
     @State private var choosingError = ""
     @State private var stages: [Destination: String] = [:]
     @State private var complete = Set<Destination>()
+    @State private var topicNotices: [Destination: [String]] = [:]
     @State private var messages: [Destination: String] = [:]
     @State private var access: SafariAccess?
     @State private var task: Task<Void, Never>?
@@ -406,6 +407,9 @@ struct DistributionView: View {
                     Text(destination.account.displayName + " · " + message)
                         .font(.caption).foregroundStyle(complete.contains(destination) ? Color.secondary : .yellow)
                         .textSelection(.enabled)
+                    ForEach(Array((topicNotices[destination] ?? []).enumerated()), id: \.offset) { _, notice in
+                        Text(notice).font(.caption).foregroundStyle(.yellow).textSelection(.enabled)
+                    }
                 }
             }
         }
@@ -552,6 +556,7 @@ struct DistributionView: View {
         scheduleFailure = nil
         complete.removeAll()
         messages.removeAll()
+        topicNotices.removeAll()
         access = nil
         stopped = false
     }
@@ -626,6 +631,7 @@ struct DistributionView: View {
                     stages[destination] = "正在准备素材"
                     defer { stages.removeValue(forKey: destination) }
                     complete.remove(destination)
+                    topicNotices.removeValue(forKey: destination)
                     let platform = destination.platform
                     do {
                         var platformSchedule = schedule
@@ -664,9 +670,8 @@ struct DistributionView: View {
                         }
                         let statusMessage = result?.status.reviewMessage ??
                             (platform.isOverseas ? "已填稿，请在 Safari 检查后发布" : "草稿已准备")
-                        let substitutions = result?.topicNotes ?? []
-                        messages[destination] = ([statusMessage] + (substitutions.isEmpty ? [] :
-                            ["已匹配话题 · " + substitutions.joined(separator: "、")])).joined(separator: " · ")
+                        messages[destination] = statusMessage
+                        topicNotices[destination] = result?.topicNotes
                     } catch is CancellationError {
                         break
                     } catch {

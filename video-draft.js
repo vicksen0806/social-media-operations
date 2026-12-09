@@ -9,6 +9,7 @@ function readText(path) {
 
 let stage = "读取视频分发资料";
 let topicNotes = [];
+let topicSkips = [];
 
 function isMissingReference(error) {
     const code = Number(error.errorNumber ?? error.number);
@@ -23,16 +24,18 @@ function ifPresent(action) {
 function run(args) {
     stage = "读取视频分发资料";
     topicNotes = [];
-    try {
-        const result = prepare(args);
-        return [result, ...topicNotes].join("\n");
-    }
+    topicSkips = [];
+    let result;
+    try { result = prepare(args); }
     catch (error) {
         const detail = isMissingReference(error)
             ? "Safari 投稿窗口或标签页暂时不可用。请在 Safari 核对草稿后重试。"
             : (error.message || String(error)) + (error.errorNumber ? "（" + error.errorNumber + "）" : "");
-        return "填稿提示：" + stage + " · " + detail;
+        result = "填稿提示：" + stage + " · " + detail;
     }
+    if (result === "STOPPED" || result === "STOP_UNCONFIRMED") return result;
+    return [result, ...topicNotes.map(note => "TOPIC " + note),
+        ...topicSkips.map(note => "TOPIC 已跳过 " + note)].join("\n");
 }
 
 function prepare([payloadPath, editorPath, token, profile, opened, stopFile, foregroundPath, presentation]) {
@@ -567,6 +570,10 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
     function finishDraft(result, douyinReview, {needsCoverReview, topicWarning, pageWarning}, deadline) {
         const notes = draft.topics?.length && poll("topic-notes");
         topicNotes = notes ? JSON.parse(notes) : [];
+        if (captionPicker && draft.topics?.length) {
+            const skipped = poll("caption-topic-skips");
+            if (skipped) topicSkips = JSON.parse(skipped);
+        }
         let scheduled, scheduleReceipt;
         if (draft.schedule) {
             const scheduleTimeout = youtube ? 90000 : 24000;
@@ -604,7 +611,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
             if (douyinReview) return "COPY_AND_SCHEDULE_REVIEW";
             return scheduled || "SCHEDULE_REVIEW";
         }
-        if (warnings) throw Error(warnings + (topicNotes.length ? " 已匹配 " + topicNotes.join("、") + "。" : ""));
+        if (warnings) throw Error(warnings);
         if (youtube) {
             showStage("核对 YouTube 发布确认页");
             const review = waitFor(() => {
@@ -639,7 +646,15 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
             return typeof response === "string" && response.startsWith("caption-topics-") ? response : undefined;
         }, readback ? 3500 : Math.min(8000 + draft.topics.length * 11000, 180000), 0.25);
         checkStop();
-        if (result === "caption-topics-ready") return;
+        if (result === "caption-topics-ready") {
+            topicSkips = [];
+            return;
+        }
+        const prefix = "caption-topics-review ";
+        if (result?.startsWith(prefix)) {
+            topicSkips = JSON.parse(result.slice(prefix.length));
+            return;
+        }
         if (!result && !readback) {
             waitFor(() => {
                 const response = poll("caption-topics-restore");
@@ -650,9 +665,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
         if (result === "caption-topics-copy-changed") {
             throw Error("平台编辑器改动了配文，请在 Safari 核对正文和话题。");
         }
-        const prefix = "caption-topics-review ";
-        const unresolved = result?.startsWith(prefix) ? JSON.parse(result.slice(prefix.length)) : draft.topics.map(name => "#" + name);
-        throw Error("草稿已带入。已跳过 " + [...new Set(unresolved)].join("、") + "。");
+        throw Error("草稿已带入，请在 Safari 核对尚未确认的话题。");
     }
 
     function addTopics() {
@@ -661,10 +674,13 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
         while (Date.now() < deadline) {
             checkStop();
             const result = poll("topics");
-            if (result === "topics-ready") return;
+            if (result === "topics-ready") {
+                topicSkips = [];
+                return;
+            }
             if (typeof result === "string" && result.startsWith("topics-missing ")) {
-                const missing = JSON.parse(result.slice(15));
-                throw Error("草稿已带入。已跳过 " + missing.join("、") + "。");
+                topicSkips = JSON.parse(result.slice(15));
+                return;
             }
             delay(0.25);
         }
@@ -688,10 +704,14 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
             return state !== "wait" && typeof state === "string" ? state : undefined;
         }, 35000, 0.25);
         checkStop();
-        if (result === "bilibili-tags-ready") return null;
+        if (result === "bilibili-tags-ready") {
+            topicSkips = [];
+            return null;
+        }
         const skippedPrefix = "bilibili-tags-skipped ";
         if (result?.startsWith(skippedPrefix)) {
-            return "草稿已带入。已跳过 " + JSON.parse(result.slice(skippedPrefix.length)).join("、") + "。";
+            topicSkips = JSON.parse(result.slice(skippedPrefix.length));
+            return null;
         }
         const extraPrefix = "bilibili-tags-extra ";
         if (result?.startsWith(extraPrefix)) {
@@ -711,10 +731,14 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
     function checkBilibiliTags() {
         if (draft.platform !== "bilibili" || !draft.topics) return null;
         const receipt = poll("bilibili-tags-receipt");
-        if (receipt === "bilibili-tags-ready") return null;
+        if (receipt === "bilibili-tags-ready") {
+            topicSkips = [];
+            return null;
+        }
         const skippedPrefix = "bilibili-tags-skipped ";
         if (receipt?.startsWith(skippedPrefix)) {
-            return "草稿已带入。已跳过 " + JSON.parse(receipt.slice(skippedPrefix.length)).join("、") + "。";
+            topicSkips = JSON.parse(receipt.slice(skippedPrefix.length));
+            return null;
         }
         const prefix = "bilibili-tags-mismatch ";
         const actual = receipt?.startsWith(prefix) ? JSON.parse(receipt.slice(prefix.length)) : null;

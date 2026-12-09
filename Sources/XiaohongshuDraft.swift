@@ -114,7 +114,9 @@ extension DistributionJob {
 extension DistributionJob {
     private func safariReceipt(for profile: SafariTarget, platform: DraftPlatform) -> URL {
         let prefix = platform == .xiaohongshu ? "safari" : platform.rawValue
-        return file("." + prefix + "-draft-ready-" + profile.rawValue.replacingOccurrences(of: " ", with: "-").lowercased())
+        let beta = Bundle.main.object(forInfoDictionaryKey: "StudioBetaNumber") as? String
+        let suffix = beta.map { "-beta-" + $0 } ?? ""
+        return file("." + prefix + "-draft-ready-" + profile.rawValue.replacingOccurrences(of: " ", with: "-").lowercased() + suffix)
     }
 
     private func matchesReceipt(_ token: String, for profile: SafariTarget, platform: DraftPlatform) -> Bool {
@@ -127,6 +129,9 @@ extension DistributionJob {
         hash.update(data: Data(folder.standardizedFileURL.path.utf8))
         hash.update(data: Data([0]))
         hash.update(data: Data(payload.utf8))
+        if let beta = Bundle.main.object(forInfoDictionaryKey: "StudioBetaNumber") as? String {
+            hash.update(data: Data(("safari-draft-beta-" + beta).utf8))
+        }
         return hash.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
@@ -278,11 +283,12 @@ extension DistributionJob {
             task.waitUntilExit()
             let reader = try FileHandle(forReadingFrom: log)
             defer { try? reader.close() }
-            let message = String(decoding: try reader.read(upToCount: 2048) ?? Data(), as: UTF8.self)
+            let message = String(decoding: try reader.read(upToCount: 65_536) ?? Data(), as: UTF8.self)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             let lines = message.split(separator: "\n", omittingEmptySubsequences: false)
             let statusCode = lines.first.map(String.init) ?? ""
-            if message == "STOPPED" { throw CancellationError() }
+            let topicNotes = lines.dropFirst().filter { $0.hasPrefix("TOPIC ") }.map { String($0.dropFirst(6)) }
+            if statusCode == "STOPPED" { throw CancellationError() }
             if let stopFile, FileManager.default.fileExists(atPath: stopFile.path), statusCode != "READY" {
                 throw DistributionError.message("Studio 已停止。Safari 未确认上传已取消，请检查该投稿页。")
             }
@@ -297,14 +303,14 @@ extension DistributionJob {
                     throw SafariAccess.automation
                 } else if message.localizedCaseInsensitiveContains("JavaScript from Apple Events") || (message.contains("Apple 事件") && message.contains("JavaScript")) {
                     hint = "Safari 尚未允许来自 Apple 事件的 JavaScript。请在 Safari 设置 → 高级中显示网页开发者功能，在开发者选项中允许该项后重试。"
-                } else if let reason = message.components(separatedBy: "填稿提示：").last, reason != message {
+                } else if let reason = statusCode.components(separatedBy: "填稿提示：").last, reason != statusCode {
                     hint = String(reason.prefix(180))
                 } else {
                     hint = "未收到 Safari 编辑页的确认，请检查登录状态和页面后重试。"
                 }
-                throw DistributionError.message(hint)
+                throw DistributionError.message(([hint] + topicNotes).joined(separator: "\n"))
             }
-            return SafariDraftResult(status: status, topicNotes: lines.dropFirst().map(String.init))
+            return SafariDraftResult(status: status, topicNotes: topicNotes)
         }.value
     }
 }

@@ -39,6 +39,10 @@
             ...(fields?.captionTopicFlow?.notes || [])
         ].filter(Boolean));
     }
+    if (mode === "caption-topic-skips") {
+        const flow = window[stateKey]?.captionTopicFlow;
+        return JSON.stringify(flow?.complete ? flow.missing : []);
+    }
     if (mode === "schedule-status") return window.__studioNativeSchedule ? "SCHEDULE_REVIEW" : "READY";
     if (mode === "schedule-diagnostics") return window.__studioNativeSchedule?.status || "";
     if (mode === "schedule-reset" && ["submitted", "ready"].includes(saved)) {
@@ -628,7 +632,7 @@
         const search = flow.search ||= {query, attempt: 0};
         const reserved = attached().concat(videoTopics.filter(original => original !== name));
         flow.createSeen ||= topicMatching.offersCreation(name, candidates);
-        const selected = topicMatching.choose(name, candidates, {reserved, creationSeen: flow.createSeen});
+        const selected = topicMatching.choose(name, candidates, {reserved});
         const stable = topicMatching.ready(search, candidates, elapsed);
         const fallbackReady = stable && elapsed >= 1500;
         const lowercase = "#" + name.toLowerCase();

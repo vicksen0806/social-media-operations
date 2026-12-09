@@ -113,8 +113,8 @@ function fillSafari(argv) {
         const result = JSON.parse(evaluate("return JSON.stringify({state:window[key]?.state, message:window[key]?.message, notes:window[key]?.notes, warnings:window[key]?.warnings})"));
         if (result.state === "done") {
             const status = fillSchedule(JSON.parse(readUTF8(payloadPath)).schedule);
-            if (result.warnings?.length) throw Error("草稿已带入。已跳过 " + result.warnings.join("、") + "。");
-            return [status, ...(result.notes || [])].join("\n");
+            return [status, ...(result.notes || []).map(note => "TOPIC " + note),
+                ...(result.warnings || []).map(note => "TOPIC 已跳过 " + note)].join("\n");
         }
         if (result.state === "error") throw Error(result.message || "编辑器未确认填稿。");
         if (result.state !== "running") throw Error("Safari 编辑页已刷新，请检查后重试。");

@@ -228,7 +228,7 @@
             (!option.name || option.name.toLowerCase() === tag.toLowerCase()));
           if (!matcher) return options.find(option => !option.create && option.name === tag)?.item;
           const settled = matcher.ready(timing, options, Date.now() - since);
-          const choice = matcher.choose(tag, options, {near, creationSeen: createSeen, reserved: anchors.map(topicName).concat(tags.filter(name => name !== tag))});
+          const choice = matcher.choose(tag, options, {near, reserved: anchors.map(topicName).concat(tags.filter(name => name !== tag))});
           if (!settled || !choice || (choice.tier > 0 && Date.now() - since < 1300)) return false;
           selected = choice;
           return choice.item;
@@ -259,7 +259,8 @@
         confirmed.push("#" + (selected?.name ?? tag));
       } else {
         if (!clearQuery(editor, activeQuery)) throw new Error("未确认话题，请核对正文末尾的搜索词。");
-        const warning = query + (createSeen ? "（平台仅提供新建）" : "（未确认已有话题）");
+        const warning = matcher ? matcher.skipped(tag, createSeen ? [{create:true}] : []) :
+            query + (createSeen ? "（原词仅可新建，未找到可用的已有推荐）" : "（未找到同名或可用的已有推荐）");
         missing.push(warning);
         if (automatic) topicWarnings.push(warning);
         else if (offer) offerChoices(editor, tag, alternatives);
