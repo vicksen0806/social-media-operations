@@ -239,7 +239,7 @@ extension DistributionJob {
     }
 
     @discardableResult
-    static func fillSafari(profile: SafariTarget, driver: URL, editor: URL, material: URL, token: String, opened: Bool = false, viewOnly: Bool = false, timeout: TimeInterval = 420, stopFile: URL? = nil, foregroundLock: URL? = nil) async throws -> SafariDraftResult {
+    static func fillSafari(profile: SafariTarget, driver: URL, editor: URL, material: URL, token: String, opened: Bool = false, viewOnly: Bool = false, timeout: TimeInterval = 420, stopFile: URL? = nil, foregroundLock: URL? = nil, showInSafari: Bool = false) async throws -> SafariDraftResult {
         // Keep the payload off the command line. Only the local file paths reach osascript.
         try await Task.detached(priority: .userInitiated) {
             let log = material.deletingLastPathComponent().appendingPathComponent("safari-result.txt")
@@ -252,7 +252,8 @@ extension DistributionJob {
             if let stopFile {
                 if !opened { task.arguments?.append("normal") }
                 task.arguments?.append(stopFile.path)
-                if let foregroundLock { task.arguments?.append(foregroundLock.path) }
+                task.arguments?.append(foregroundLock?.path ?? "")
+                task.arguments?.append(showInSafari ? "foreground" : "background")
                 if FileManager.default.fileExists(atPath: stopFile.path) { throw CancellationError() }
             }
             task.standardInput = FileHandle.nullDevice

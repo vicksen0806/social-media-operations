@@ -357,7 +357,7 @@
     }
     function coverControl() {
         const reel = facebookComposer(["reel settings"]);
-        if (reel && manualPost()) return button(reel.root, ["add thumbnail", "edit thumbnail", "edit"]);
+        if (reel) return button(reel.root, ["add thumbnail", "edit thumbnail", "edit"]);
         if (platform === "facebook") return null;
         if (platform === "tiktok") {
             // The editor accepts a custom image as soon as the upload is confirmed,

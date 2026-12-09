@@ -269,7 +269,7 @@ struct VideoDraft: Encodable, Sendable {
         return (draft, hash.finalize().map { String(format: "%02x", $0) }.joined())
     }
 
-    func open(in profile: SafariTarget, token: String, batch: VideoDraftBatch? = nil,
+    func open(in profile: SafariTarget, token: String, batch: VideoDraftBatch? = nil, showInSafari: Bool,
               schedule: DistributionSchedule? = nil, progress: @escaping @MainActor @Sendable (String) -> Void) async throws -> SafariDraftResult {
         let files = FileManager.default
         guard let driver = Bundle.main.url(forResource: "video-draft", withExtension: "js"),
@@ -302,14 +302,16 @@ struct VideoDraft: Encodable, Sendable {
         return try await withTaskCancellationHandler {
             try Task.checkCancellation()
             do {
-                return try await DistributionJob.fillSafari(profile: profile, driver: driver, editor: editor, material: payload, token: token, timeout: 1_200, stopFile: stopFile, foregroundLock: batch?.lock)
+                return try await DistributionJob.fillSafari(profile: profile, driver: driver, editor: editor, material: payload, token: token,
+                                                           timeout: 1_200, stopFile: stopFile, foregroundLock: batch?.lock, showInSafari: showInSafari)
             } catch is SafariProfileWindowMissing {
                 try Task.checkCancellation()
                 if let batch { try await batch.openProfile(profile) }
                 else { try await SafariProfileWindow.open(profile) }
                 try Task.checkCancellation()
                 do {
-                    return try await DistributionJob.fillSafari(profile: profile, driver: driver, editor: editor, material: payload, token: token, opened: true, timeout: 1_200, stopFile: stopFile, foregroundLock: batch?.lock)
+                    return try await DistributionJob.fillSafari(profile: profile, driver: driver, editor: editor, material: payload, token: token,
+                                                               opened: true, timeout: 1_200, stopFile: stopFile, foregroundLock: batch?.lock, showInSafari: showInSafari)
                 } catch is SafariProfileWindowMissing {
                     throw DistributionError.message("未找到 " + profile.displayName + " 的 Safari 窗口，请打开对应账号窗口后重试。")
                 }

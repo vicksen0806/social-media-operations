@@ -12,11 +12,12 @@ struct DistributionView: View {
         case video(VideoDraft, String)
         case photos(DistributionJob, DraftPlatform)
 
-        func open(for account: SafariTarget, batch: VideoDraftBatch? = nil,
+        func open(for account: SafariTarget, batch: VideoDraftBatch? = nil, showInSafari: Bool,
                   schedule: DistributionSchedule?, progress: @escaping @MainActor @Sendable (String) -> Void) async throws -> SafariDraftResult? {
             switch self {
             case .video(let draft, let token):
-                return try await draft.open(in: account, token: token, batch: batch, schedule: schedule, progress: progress)
+                return try await draft.open(in: account, token: token, batch: batch, showInSafari: showInSafari,
+                                            schedule: schedule, progress: progress)
             case .photos(let job, let platform):
                 return try await job.openAndUploadSafariDraft(to: account, platform: platform, schedule: schedule)
             }
@@ -649,7 +650,8 @@ struct DistributionView: View {
                             drafts[platform] = draft
                         }
                         try Task.checkCancellation()
-                        let result = try await draft.open(for: destination.account, batch: batch, schedule: platformSchedule) { current in
+                        let result = try await draft.open(for: destination.account, batch: batch, showInSafari: destination == queue.first,
+                                                          schedule: platformSchedule) { current in
                             if stages[destination] != nil { stages[destination] = current }
                         }
                         if result == nil || result == .ready || result == .scheduledFields {
@@ -671,26 +673,16 @@ struct DistributionView: View {
                 do {
                     try await DistributionJob.authorizeSafari()
                     let batch = try VideoDraftBatch()
-                    // Facebook's Safari renderer can stall during concurrent overseas uploads.
-                    let hasOtherOverseasVideo = lanes.contains { lane in
-                        lane.contains { $0.platform.isOverseas && $0.platform != .facebook }
-                    }
-                    let facebookLane = hasOtherOverseasVideo ? lanes.first { $0.first?.platform == .facebook } : nil
-                    let concurrentLanes = facebookLane == nil ? lanes : lanes.filter { $0.first?.platform != .facebook }
-                    if let facebookLane {
-                        for destination in facebookLane { stages[destination] = "等其他海外投稿就绪后接力" }
-                    }
                     let concurrentPlatformLimit = 4
                     await withTaskGroup(of: Void.self) { group in
-                        for lane in concurrentLanes.prefix(concurrentPlatformLimit) {
+                        for lane in lanes.prefix(concurrentPlatformLimit) {
                             group.addTask { await run(lane, batch: batch) }
                         }
-                        for lane in concurrentLanes.dropFirst(concurrentPlatformLimit) {
+                        for lane in lanes.dropFirst(concurrentPlatformLimit) {
                             guard await group.next() != nil, !Task.isCancelled else { break }
                             group.addTask { await run(lane, batch: batch) }
                         }
                     }
-                    if let facebookLane, !Task.isCancelled { await run(facebookLane, batch: batch) }
                 } catch {
                     for destination in lanes.joined() { messages[destination] = error.localizedDescription }
                     if let permission = error as? SafariAccess { access = permission }

@@ -36,7 +36,7 @@ struct PublicationTopics: Sendable {
     }
 
     static func formattedCaption(_ source: String, for platform: VideoDraftPlatform) -> String {
-        guard platform == .instagram || platform == .facebook else { return source }
+        guard platform.isOverseas else { return source }
         var seen = Set<String>()
         var result = ""
         var end = source.startIndex

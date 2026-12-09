@@ -30,7 +30,7 @@ function run(args) {
     }
 }
 
-function prepare([payloadPath, editorPath, token, profile, opened, stopFile, foregroundPath]) {
+function prepare([payloadPath, editorPath, token, profile, opened, stopFile, foregroundPath, presentation]) {
     const stopRequested = () => Boolean(stopFile && $.NSFileManager.defaultManager.fileExistsAtPath(stopFile));
     function showStage(label) {
         if (stage === label) return;
@@ -78,7 +78,6 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
     const profileWindows = () => (ifPresent(() => safari.windows.id()) || [])
         .map(id => safari.windows.byId(id)).filter(belongs);
     showStage("查找 Safari 账号窗口");
-    if (!foreground && !overseas) safari.activate();
     function waitFor(find, timeout, interval = 0.2) {
         const deadline = Date.now() + timeout;
         while (!stopRequested()) {
@@ -162,6 +161,10 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
         if (!tab && stopRequested()) return "STOP_UNCONFIRMED";
         if (!tab) throw Error("找不到新打开的投稿标签页，请在 " + profile + " 检查平台登录和投稿页。");
     }
+    if (presentation === "foreground") {
+        waitFor(() => withForeground(() => true, {opening: true}) === true, 6500, 0.12);
+        checkStop();
+    }
     if (claimAfterNavigation && ifPresent(() => tab.url()) === url) {
         // Resolve the tab by its temporary URL before navigating. Existing creator tabs are read only.
         showStage(youtube ? "打开 YouTube Studio 频道页" : "打开 Facebook Reels 投稿页");
@@ -219,32 +222,47 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
         if (stopRequested()) throw Error("停止上传");
     }
 
-    function withForeground(action, opening = false) {
+    function withForeground(action, {opening = false, temporary = false} = {}) {
         const fd = foreground ? foreground.fileDescriptor : -1;
         if (foreground && $.flock(fd, 2 | 4) !== 0) {
             if (!opening) showStage("等待 Safari 填稿");
             return "foreground-busy";
         }
+        let previous;
         try {
             checkStop();
-            // During batch startup, give the first located composer the foreground once.
-            // The other upload lanes stay in the background until they need to fill fields.
-            if (opening && foreground && Number(foreground.readDataOfLength(1).length)) return;
             if (!ifPresent(() => {
                 const address = tab.url() || "";
                 if (!belongs(win) || (!onComposer(address) && !(opening && address === url))) return false;
+                if (temporary) {
+                    const selected = win.currentTab();
+                    previous = {windowId: safari.windows()[0]?.id(), index: selected.index(), address: selected.url(),
+                        workingIndex: tab.index()};
+                }
                 if (!safari.frontmost()) safari.activate();
-                win.currentTab = tab;
-                win.index = 1;
+                if (win.currentTab().index() !== tab.index()) win.currentTab = tab;
+                if (win.index() !== 1) win.index = 1;
                 return true;
             })) {
                 if (opening) return;
                 throw Error("Safari 投稿标签页已关闭或切换，请核对草稿后重试。");
             }
-            if (opening && foreground) foreground.truncateFileAtOffset(1);
             return action();
         } finally {
-            if (foreground) $.flock(fd, 8);
+            try {
+                if (previous) ifPresent(() => {
+                    if (!safari.frontmost() || win.index() !== 1 || win.currentTab().index() !== previous.workingIndex) return;
+                    if (previous.index !== previous.workingIndex) {
+                        const priorTab = win.tabs().find(item => item.index() === previous.index && item.url() === previous.address);
+                        if (priorTab) win.currentTab = priorTab;
+                    }
+                    if (previous.windowId != null && previous.windowId !== win.id()) {
+                        safari.windows.byId(previous.windowId).index = 1;
+                    }
+                });
+            } finally {
+                if (foreground) $.flock(fd, 8);
+            }
         }
     }
 
@@ -266,7 +284,6 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
     }
 
     function uploadDraft() {
-        if (!overseas) withForeground(() => {}, true);
         showStage("等待视频投稿页");
         let status;
         const readyDeadline = Date.now() + 45000;
@@ -284,7 +301,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                 const foregroundResult = withForeground(() => {
                     youtubeFocused = true;
                     return poll("begin");
-                });
+                }, {temporary: true});
                 if (foregroundResult !== "foreground-busy") status = foregroundResult;
             }
             if (status === "transfer") canClose = true;
@@ -312,25 +329,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                 checkStop();
                 showStage("交给平台上传视频");
                 if (Number(file.readDataOfLength(1).length)) throw Error("原视频大小有变化，请重新选择。");
-                const handOff = () => ifPresent(() => step(win, tab, "upload"));
-                let submitted;
-                if (facebook && stopFile) {
-                    const result = waitFor(() => {
-                        const status = withForeground(() => {
-                            if (!waitFor(() => poll("facebook-active") === "available", 3500)) {
-                                throw Error("Facebook 投稿页未能取得焦点，请核对 Safari 后重试。");
-                            }
-                            const response = handOff();
-                            if (response === "submitted") waitFor(() => poll("facebook-preview") === "available", 5000);
-                            return {response};
-                        });
-                        return status === "foreground-busy" ? undefined : status;
-                    }, 12000);
-                    if (!result) throw Error("Safari 忙于其他投稿，请稍后重试 Facebook。");
-                    submitted = result.response;
-                } else {
-                    submitted = handOff();
-                }
+                let submitted = ifPresent(() => step(win, tab, "upload"));
                 if (submitted === undefined) {
                     // Douyin can navigate while Safari is returning the upload response.
                     // Check the page's saved state without dispatching another upload.
@@ -356,7 +355,10 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
         const deadline = Date.now() + 900000;
         let overseasCoverTried = false;
         let instagramFocused = false;
+        let facebookFocused = false;
+        let facebookTopicsChecked = false;
         let facebookTopicWarning = null;
+        const facebookWakeAt = Date.now() + 4500;
         const earlyTasks = draft.platform === "x" || overseas ? [] : [
             ...(draft.topics?.length && draft.platform !== "bilibili" ? [["topics-available", addTopics]] : []),
             ...(draft.platform === "bilibili" ? [["category-available", setBilibiliCategory]] : []),
@@ -376,7 +378,16 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                 const needsCoverReview = covers.length > 0 && poll("cover-finish") !== "confirmed";
                 return finishDraft("ready", false, {needsCoverReview}, deadline);
             }
-            if (overseas && covers.length && !overseasCoverTried && !(facebook && draft.topics?.length) &&
+            if (facebook && !facebookFocused && Date.now() >= facebookWakeAt) {
+                if (poll("facebook-upload-started") === "available") facebookFocused = true;
+                else withForeground(() => {
+                    facebookFocused = true;
+                    // Wake the existing upload and preview. Do not dispatch a second video.
+                    waitFor(() => poll("facebook-upload-started") === "available", 2500);
+                }, {temporary: true});
+            }
+            if (overseas && covers.length && !overseasCoverTried &&
+                (!facebook || !draft.topics?.length || facebookTopicsChecked) &&
                 poll("cover-available") === "available") {
                 withEditor(() => {
                     overseasCoverTried = true;
@@ -389,7 +400,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                     withForeground(() => {
                         instagramFocused = true;
                         return poll("instagram-retry-intake");
-                    });
+                    }, {temporary: true});
                 }
                 delay(0.5);
                 continue;
@@ -404,8 +415,10 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                 return poll("verify");
             });
             if (result === "facebook-topics-editable") {
-                try { addFacebookTopics(); }
-                catch (error) {
+                try {
+                    addFacebookTopics();
+                    facebookTopicsChecked = true;
+                } catch (error) {
                     checkStop();
                     facebookTopicWarning = error.message;
                 }
@@ -417,7 +430,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                 canClose = false;
                 const finished = withEditor(() => {
                     let topicWarning = facebookTopicWarning;
-                    if (facebook && draft.topics?.length && result === "ready" && !topicWarning) {
+                    if (facebook && draft.topics?.length && result === "ready" && !facebookTopicsChecked && !topicWarning) {
                         try { addFacebookTopics(); }
                         catch (error) {
                             checkStop();
@@ -701,7 +714,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                 const focused = withForeground(() => {
                     tiktokCoverFocused = true;
                     return poll(mode);
-                });
+                }, {temporary: true});
                 if (focused !== "foreground-busy") value = focused;
             }
             if (mode === "cover-begin" && typeof value === "string" && value.startsWith("hover ")) hoverCover(value);
