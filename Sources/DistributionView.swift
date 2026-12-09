@@ -299,6 +299,7 @@ struct DistributionView: View {
                 .textFieldStyle(.roundedBorder)
                 .lineLimit(1...3)
                 .frame(minWidth: 58, maxWidth: .infinity)
+                .textInsertionPointer()
                 .accessibilityLabel(platform.name + "话题")
                 .focused($focusedTopic, equals: platform)
                 .onExitCommand { focusedTopic = nil }

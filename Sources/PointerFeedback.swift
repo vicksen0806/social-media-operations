@@ -5,6 +5,10 @@ extension View {
     func pointerFeedback(link: Bool = false, editableImage: Bool = false, radius: CGFloat = 6) -> some View {
         modifier(ControlPointerFeedback(link: link, editableImage: editableImage, radius: radius))
     }
+
+    func textInsertionPointer() -> some View {
+        modifier(TextInsertionPointer())
+    }
 }
 
 private struct ControlPointerFeedback: ViewModifier {
@@ -41,23 +45,40 @@ private struct LinkPointer: ViewModifier {
         if #available(macOS 15, *) {
             content.pointerStyle(active ? .link : nil)
         } else {
-            content.background { if active { LegacyLinkCursor().accessibilityHidden(true) } }
+            content.background { if active { LegacyControlCursor(cursor: .pointingHand).accessibilityHidden(true) } }
+        }
+    }
+}
+
+private struct TextInsertionPointer: ViewModifier {
+    @Environment(\.isEnabled) private var enabled
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if #available(macOS 15, *) {
+            content.pointerStyle(enabled ? .horizontalText : nil)
+        } else {
+            content.background { if enabled { LegacyControlCursor(cursor: .iBeam).accessibilityHidden(true) } }
         }
     }
 }
 
 // Cursor rectangles follow the window's hit area without changing the global cursor stack.
-private struct LegacyLinkCursor: NSViewRepresentable {
+private struct LegacyControlCursor: NSViewRepresentable {
+    let cursor: NSCursor
+
     final class Region: NSView {
+        var cursor: NSCursor = .arrow
+
         override func resetCursorRects() {
             super.resetCursorRects()
-            if !visibleRect.isEmpty { addCursorRect(visibleRect, cursor: .pointingHand) }
+            if !visibleRect.isEmpty { addCursorRect(visibleRect, cursor: cursor) }
         }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }
 
     func makeNSView(context: Context) -> Region { Region() }
     func updateNSView(_ view: Region, context: Context) {
+        view.cursor = cursor
         view.window?.invalidateCursorRects(for: view)
     }
 }
