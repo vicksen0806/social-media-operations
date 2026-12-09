@@ -601,7 +601,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
             checkStop();
             if (review === "audience") throw Error("成片已上传，请在 Safari 确认 YouTube 视频受众。");
             if (review !== "ready") throw Error("成片已上传，YouTube 发布确认页尚未就绪。请在 Safari 核对。");
-            return needsCoverReview ? "COVER_AND_MANUAL_POST" : "MANUAL_POST";
+            return needsCoverReview ? "REVIEW_COVER" : "READY";
         }
         if (result === "review-length") return "REVIEW_BOTH";
         if (poll("schedule-status") === "SCHEDULE_REVIEW") {
