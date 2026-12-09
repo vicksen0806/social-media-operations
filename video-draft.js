@@ -568,7 +568,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
             checkStop();
             const response = poll("facebook-topics");
             return typeof response === "string" && response.startsWith("facebook-topics-") ? response : undefined;
-        }, Math.min(6000 + draft.topics.length * 5500, 90000), 0.2);
+        }, Math.min(19000 + draft.topics.length * 5500, 90000), 0.2);
         checkStop();
         if (result === "facebook-topics-ready") return;
         if (result === "facebook-topics-copy-changed") {

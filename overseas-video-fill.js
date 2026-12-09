@@ -174,6 +174,18 @@
     }
 
     const facebookTopicNode = 'span[data-lexical-text="true"][spellcheck="false"], a[href*="/hashtag/"]';
+    function replaceFacebookCaption(editor, value) {
+        const doc = editor.ownerDocument;
+        editor.focus();
+        if (doc.activeElement !== editor) return false;
+        const range = doc.createRange();
+        range.selectNodeContents(editor);
+        const selection = doc.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+        return doc.execCommand("insertText", false, value);
+    }
+
     function appendFacebookCaption(editor, value) {
         const doc = editor.ownerDocument;
         editor.focus();
@@ -214,33 +226,54 @@
         }
         if (!flow.pending) {
             if (index === 0 && actual === compare(plan.initial)) {
-                flow.pending = {deadline: Date.now() + 5000};
+                flow.pending = {deadline: Date.now() + 5000, expected: step.expected};
                 return "wait";
             }
             if (actual !== compare(previous)) return "facebook-topics-copy-changed";
             // Query the native picker with one lowercase tag at the end of the caption.
             // A selection can use the platform's canonical capitalization.
             if (!appendFacebookCaption(editor, step.input)) return "wait";
-            flow.pending = {deadline: Date.now() + 5000};
+            flow.pending = {deadline: Date.now() + 5000, expected: step.expected};
             return "wait";
         }
-        if (actual !== compare(step.expected)) {
-            return actual === compare(previous) && Date.now() < flow.pending.deadline ? "wait" : "facebook-topics-copy-changed";
+        const pending = flow.pending;
+        if (actual === compare(step.expected) && (native.has(step.tag) || pending.restoring)) {
+            flow.index++;
+            delete flow.pending;
+            return "wait";
         }
-        if (native.has(step.tag) || Date.now() >= flow.pending.deadline) {
+        if (actual !== compare(pending.expected)) {
+            const stillUpdating = [previous, pending.before, step.expected].some(value => actual === compare(value));
+            return stillUpdating && Date.now() < pending.deadline ? "wait" : "facebook-topics-copy-changed";
+        }
+        if (Date.now() >= pending.deadline) {
+            if (index === 0 && step.tag.length >= 5) {
+                // The picker only shows a short list. A lowercase prefix can expose
+                // an exact tag missing from the full query's first set of results.
+                const queries = [step.tag.slice(0, -1), step.tag.slice(0, -2), step.tag];
+                const attempt = pending.attempt ?? 0;
+                const restoring = attempt >= queries.length;
+                const query = restoring ? step.tag : queries[attempt];
+                const expected = step.expected.slice(0, -step.tag.length) + query;
+                if (replaceFacebookCaption(editor, expected)) {
+                    flow.pending = {expected, before: pending.expected, attempt: attempt + 1, restoring,
+                        deadline: Date.now() + 3500};
+                    return "wait";
+                }
+            }
             flow.index++;
             delete flow.pending;
             return "wait";
         }
         const doc = editor.ownerDocument;
-        if (flow.pending.clicked || doc.activeElement !== editor) return "wait";
+        if (pending.clicked || doc.activeElement !== editor) return "wait";
         const options = all(doc, 'ul[role="listbox"] li[role="option"]').filter(visible);
         const exact = unique(options.filter(option =>
             all(option, "div, span").some(label => normalize(label.textContent).toLowerCase() === step.tag)));
         const control = exact && unique(all(exact, 'div[role="none"][tabindex="-1"], button, [role="button"]')
             .filter(node => visible(node) && enabled(node)));
         if (control) {
-            flow.pending.clicked = true;
+            pending.clicked = true;
             control.click();
         }
         return "wait";
