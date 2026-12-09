@@ -144,5 +144,18 @@ function prepare([payloadPath, editorPath, token, profile]) {
         }
         return false;
     },45,"图片或文案尚未完整核对，请在抖音编辑页检查。");
-    return "READY";
+    return fillSchedule(payload.schedule);
+    function fillSchedule(schedule) {
+        if (!schedule) return evaluate("return Boolean(window.__studioNativeSchedule);") ? "SCHEDULE_REVIEW" : "READY";
+        const source = readFile(editorPath.replace(/[^/]+$/, "native-schedule.js"));
+        const request = JSON.stringify(schedule);
+        const until = Date.now() + 24000;
+        while (Date.now() < until) {
+            const result = evaluate("if(location.pathname!=='/creator-micro/content/post/image'||sessionStorage.getItem(marker)!==token) return 'SCHEDULE_REVIEW'; return (" + source + ")('douyin'," + request + ");");
+            if (typeof result === "string" && result.startsWith("SCHEDULE_")) return result;
+            delay(0.35);
+        }
+        return "SCHEDULE_REVIEW";
+    }
+
 }

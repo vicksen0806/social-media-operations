@@ -45,7 +45,11 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
         x: "https://x.com/compose/post",
         xiaohongshu: "https://creator.xiaohongshu.com/publish/publish?target=video",
         douyin: "https://creator.douyin.com/creator-micro/content/upload",
-        bilibili: "https://member.bilibili.com/platform/upload?page_from=creative_home_top_upload"
+        bilibili: "https://member.bilibili.com/platform/upload?page_from=creative_home_top_upload",
+        tiktok: "https://www.tiktok.com/tiktokstudio/upload?lang=en",
+        instagram: "https://www.instagram.com/",
+        youtube: "https://studio.youtube.com/",
+        facebook: "https://www.facebook.com/reels/create/"
     };
     if (!Object.keys(targets).includes(draft.platform) || !/^[a-f0-9]{64}$/.test(token) ||
         !["First Account", "Second Account"].includes(profile) || !Number.isSafeInteger(draft.size) ||
@@ -53,9 +57,16 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
 
     const base = targets[draft.platform];
     const marker = "#studio-video-" + token;
-    // A fragment on Bilibili's entry redirects to the Creator Center homepage.
-    const url = draft.platform === "bilibili" ? base + "&studio_video_draft=" + token : base + marker;
+    const youtube = draft.platform === "youtube";
+    const facebook = draft.platform === "facebook";
+    // YouTube turns the fragment into a route, while Facebook drops it when creating a reel editor.
+    const claimAfterNavigation = youtube || facebook;
+    const url = claimAfterNavigation ? "about:blank" + marker :
+        draft.platform === "bilibili" ? base + "&studio_video_draft=" + token : base + marker;
     const script = readText(editorPath);
+    const scheduleSource = draft.schedule ? readText(editorPath.replace(/video-fill\.js$/, "native-schedule.js")) : "null";
+    const overseas = ["tiktok", "instagram", "youtube", "facebook"].includes(draft.platform);
+    const overseasSource = overseas ? readText(editorPath.replace(/video-fill\.js$/, "overseas-video-fill.js")) : "null";
     const safari = Application("com.apple.Safari");
     const foreground = foregroundPath && $.NSFileHandle.fileHandleForUpdatingAtPath(foregroundPath);
     if (foregroundPath) {
@@ -67,7 +78,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
     const profileWindows = () => (ifPresent(() => safari.windows.id()) || [])
         .map(id => safari.windows.byId(id)).filter(belongs);
     showStage("查找 Safari 账号窗口");
-    if (!foreground) safari.activate();
+    if (!foreground && !overseas) safari.activate();
     function waitFor(find, timeout, interval = 0.2) {
         const deadline = Date.now() + timeout;
         while (!stopRequested()) {
@@ -86,7 +97,13 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
     const onComposer = address => {
         const path = address.split(/[?#]/)[0].replace(/\/$/, "");
         if (draft.platform === "bilibili") return path === "https://member.bilibili.com/platform/upload/video/frame";
-        return path === base.split("?")[0] || (draft.platform === "douyin" &&
+        if (youtube) {
+            return /^https:\/\/studio\.youtube\.com(?:\/channel\/[A-Za-z0-9_-]+(?:\/(?:videos|content))?)?$/.test(path);
+        }
+        if (facebook) {
+            return /^https:\/\/www\.facebook\.com\/(?:reels\/create|reel\/\d+)$/.test(path);
+        }
+        return path === base.split("?")[0].replace(/\/$/, "") || (draft.platform === "douyin" &&
             path === "https://creator.douyin.com/creator-micro/content/post/video");
     };
 
@@ -111,7 +128,9 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
             "} catch(e) { return 'ERROR ' + e.message; }})()" :
             "(()=>{ try { const {draft,token,marker,stateKey,base}=" + config +
             ",mode=" + JSON.stringify(mode) + ",chunk=" + JSON.stringify(chunk) +
-            ";return (" + script + "\n); } catch (e) { return 'ERROR ' + e.message; } })()";
+            ";const overseasControls=(" + overseasSource + ");const nativeSchedule=(" +
+            (mode === "schedule" || mode === "schedule-available" ? scheduleSource : "null") +
+            ");return (" + script + "\n); } catch (e) { return 'ERROR ' + e.message; } })()";
         const result = safari.doJavaScript(code, {in: tab});
         if (typeof result === "string" && result.startsWith("ERROR ")) throw Error(result.slice(6));
         return result;
@@ -137,12 +156,50 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
     if (!tab) {
         if (!belongs(win)) return "PROFILE_WINDOW_MISSING";
         showStage("打开 Safari 投稿页");
-        // Safari may acknowledge creation before the tab list reflects it.
-        // Resolve the new tab by its draft marker, never by its position.
         ifPresent(() => win.tabs.push(safari.Tab({url})));
-        tab = waitFor(() => findDraft(win), 8000, 0.12);
+        tab = waitFor(() => findDraft(win), 12000, 0.12);
         if (!tab && stopRequested()) return "STOP_UNCONFIRMED";
         if (!tab) throw Error("找不到新打开的投稿标签页，请在 " + profile + " 检查平台登录和投稿页。");
+    }
+    if (claimAfterNavigation && ifPresent(() => tab.url()) === url) {
+        // Resolve the tab by its temporary URL before navigating. Existing creator tabs are read only.
+        showStage(youtube ? "打开 YouTube Studio 频道页" : "打开 Facebook Reels 投稿页");
+        const candidates = (ifPresent(() => win.tabs()) || []).map(item => ({
+            index: ifPresent(() => item.index()),
+            address: ifPresent(() => item.url()) || ""
+        })).filter(item => onComposer(item.address));
+        const reservedIndex = tab.index();
+        const channelPath = /^https:\/\/studio\.youtube\.com\/channel\/[A-Za-z0-9_-]+/;
+        const activeChannel = (ifPresent(() => win.currentTab().url()) || "").match(channelPath)?.[0];
+        const channels = [...new Set(candidates.map(item => item.address.match(channelPath)?.[0]).filter(Boolean))];
+        const entry = youtube ? activeChannel || (channels.length === 1 ? channels[0] : base) : base;
+        tab.url = entry;
+        const openedTab = waitFor(() => ifPresent(() => {
+            if (!belongs(win)) return;
+            const tabs = win.tabs();
+            if (candidates.some(item => !tabs.some(other =>
+                other.index() === item.index && other.url() === item.address))) return;
+            const pending = tabs.find(item => item.index() === reservedIndex);
+            const address = pending?.url() || "";
+            if (!onComposer(address)) return;
+            const claimed = safari.doJavaScript(`(() => {
+                if (location.href !== ${JSON.stringify(address)}) return false;
+                const editor = ${youtube}
+                    ? document.querySelector('ytcp-app-header, ytcp-navigation-drawer, #create-icon, #upload-button')
+                    : [...document.querySelectorAll('h1,h2,[role="heading"]')].some(node =>
+                        node.getClientRects().length && /^(?:create reel|创建(?:快拍|短视频|reel))$/i.test(node.innerText.trim()));
+                if (!editor) return false;
+                const key = ${JSON.stringify(stateKey + "." + token)};
+                if (!sessionStorage.getItem(key)) sessionStorage.setItem(key, "opened");
+                return true;
+            })()`, {in: pending});
+            return claimed ? pending : undefined;
+        }), 22000, 0.25);
+        if (!openedTab && stopRequested()) return "STOP_UNCONFIRMED";
+        if (!openedTab) throw Error(youtube
+            ? "YouTube Studio 频道页未就绪。请在当前 Safari 账号打开频道仪表板后重试。"
+            : "Facebook Reels 投稿页未就绪。请在 Safari 核对「Create reel」页面。");
+        tab = openedTab;
     }
     function poll(mode) {
         const result = ifPresent(() => step(win, tab, mode));
@@ -190,7 +247,14 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
         }
     }
 
+    function withEditor(action) {
+        if (!overseas) return withForeground(action);
+        checkStop();
+        return action();
+    }
+
     let requestedHover = false;
+    let tiktokCoverFocused = false;
     try {
         return uploadDraft();
     } catch (error) {
@@ -201,10 +265,12 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
     }
 
     function uploadDraft() {
-        withForeground(() => {}, true);
+        if (!overseas) withForeground(() => {}, true);
         showStage("等待视频投稿页");
         let status;
         const readyDeadline = Date.now() + 45000;
+        const youtubeFocusAfter = Date.now() + 5000;
+        let youtubeFocused = false;
         while (Date.now() < readyDeadline) {
             checkStop();
             const address = ifPresent(() => tab.url()) || "";
@@ -212,6 +278,14 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                 throw Error("请先在 " + profile + " 登录平台，再点分发。");
             }
             status = poll("begin");
+            if (overseas && status === "open-composer") withEditor(() => poll("open-composer"));
+            if (youtube && !youtubeFocused && Date.now() >= youtubeFocusAfter && !["transfer", "submitted", "ready"].includes(status)) {
+                const foregroundResult = withForeground(() => {
+                    youtubeFocused = true;
+                    return poll("begin");
+                });
+                if (foregroundResult !== "foreground-busy") status = foregroundResult;
+            }
             if (status === "transfer") canClose = true;
             if (["transfer", "submitted", "ready"].includes(status)) break;
             delay(0.12);
@@ -237,7 +311,25 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                 checkStop();
                 showStage("交给平台上传视频");
                 if (Number(file.readDataOfLength(1).length)) throw Error("原视频大小有变化，请重新选择。");
-                let submitted = ifPresent(() => step(win, tab, "upload"));
+                const handOff = () => ifPresent(() => step(win, tab, "upload"));
+                let submitted;
+                if (facebook && stopFile) {
+                    const result = waitFor(() => {
+                        const status = withForeground(() => {
+                            if (!waitFor(() => poll("facebook-active") === "available", 3500)) {
+                                throw Error("Facebook 投稿页未能取得焦点，请核对 Safari 后重试。");
+                            }
+                            const response = handOff();
+                            if (response === "submitted") waitFor(() => poll("facebook-preview") === "available", 5000);
+                            return {response};
+                        });
+                        return status === "foreground-busy" ? undefined : status;
+                    }, 12000);
+                    if (!result) throw Error("Safari 忙于其他投稿，请稍后重试 Facebook。");
+                    submitted = result.response;
+                } else {
+                    submitted = handOff();
+                }
                 if (submitted === undefined) {
                     // Douyin can navigate while Safari is returning the upload response.
                     // Check the page's saved state without dispatching another upload.
@@ -261,29 +353,82 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
 
         showStage("核对上传和配文");
         const deadline = Date.now() + 900000;
-        const earlyTasks = draft.platform === "x" ? [] : [
-            ...(draft.topics?.length ? [["topics-available", addTopics]] : []),
+        let overseasCoverTried = false;
+        let instagramFocused = false;
+        const earlyTasks = draft.platform === "x" || overseas ? [] : [
+            ...(draft.topics?.length && draft.platform !== "bilibili" ? [["topics-available", addTopics]] : []),
             ...(draft.platform === "bilibili" ? [["category-available", setBilibiliCategory]] : []),
             ...(covers.length ? [["cover-available", uploadCovers]] : [])
         ];
+        const earlySteps = [
+            ...(draft.platform === "bilibili" && draft.topics ? [{
+                mode: "bilibili-tags", available: "bilibili-tags-available", label: "上传期间填写 B 站标签", timeout: 35000
+            }] : []),
+            ...(draft.schedule ? [{
+                mode: "schedule", available: "schedule-available", label: "上传期间填写平台定时", timeout: 24000
+            }] : [])
+        ];
         while (Date.now() < deadline) {
             checkStop();
+            if (youtube && poll("youtube-review-resume") === "available") {
+                const needsCoverReview = covers.length > 0 && poll("cover-finish") !== "confirmed";
+                return finishDraft("ready", false, {needsCoverReview}, deadline);
+            }
+            if (overseas && covers.length && !overseasCoverTried && poll("cover-available") === "available") {
+                withEditor(() => {
+                    overseasCoverTried = true;
+                    try { uploadCovers(true); } catch (error) { checkStop(); }
+                });
+            }
             let result = poll("verify-passive");
-            if (result === "needs-edit") result = withForeground(() => {
+            if (result === "instagram-intake-stalled") {
+                if (!instagramFocused) {
+                    withForeground(() => {
+                        instagramFocused = true;
+                        return poll("instagram-retry-intake");
+                    });
+                }
+                delay(0.5);
+                continue;
+            }
+            if (result === "advance-composer") {
+                withEditor(() => poll("advance-composer"));
+                delay(0.5);
+                continue;
+            }
+            if (result === "needs-edit") result = withEditor(() => {
                 showStage("填写标题和正文");
                 return poll("verify");
             });
             const douyinReview = draft.platform === "douyin" &&
                 ["review-title", "review-body", "review-both"].includes(result);
-            if (result === "ready" || douyinReview) {
+            if (result === "ready" || douyinReview || result === "review-length") {
                 canClose = false;
-                const finished = withForeground(() => {
-                    if (covers.length) uploadCovers();
+                const finished = withEditor(() => {
+                    let needsCoverReview = false;
+                    if (covers.length) {
+                        if (overseas) {
+                            try { uploadCovers(); }
+                            catch (error) {
+                                checkStop();
+                                needsCoverReview = true;
+                            }
+                        } else {
+                            uploadCovers();
+                        }
+                    }
                     if (draft.platform === "bilibili") setBilibiliCategory();
-                    if (draft.topics?.length && (result === "ready" || result === "review-title")) addTopics();
-                    return result.toUpperCase().replace("-", "_");
+                    let topicWarning = null;
+                    try {
+                        if (draft.platform === "bilibili" && draft.topics) topicWarning = addBilibiliTags();
+                        if (draft.topics?.length && draft.platform !== "bilibili" && (result === "ready" || result === "review-title")) addTopics();
+                    } catch (error) {
+                        checkStop();
+                        topicWarning = error.message;
+                    }
+                    return {needsCoverReview, topicWarning, pageWarning: poll("copy-diagnostics")};
                 });
-                if (finished !== "foreground-busy") return finished;
+                if (finished !== "foreground-busy") return finishDraft(result, douyinReview, finished, deadline);
             }
             if (result === "not-accepted") {
                 throw Error("B 站没有接收视频。请重试分发，或在投稿页手动选择视频。");
@@ -294,7 +439,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                 const next = earlyTasks.findIndex(([probe]) => poll(probe) === "available");
                 if (next >= 0) {
                     try {
-                        if (withForeground(() => {
+                        if (withEditor(() => {
                             const [[, edit]] = earlyTasks.splice(next, 1);
                             edit(true);
                             showStage("等待视频上传完成");
@@ -303,13 +448,93 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                         checkStop();
                         // Some controls are rendered before they accept edits. Recheck after upload.
                         earlyTasks.length = 0;
+                        earlySteps.length = 0;
                         showStage("等待视频上传完成后继续填稿");
+                    }
+                } else {
+                    const step = earlySteps.find(item => !item.done &&
+                        (item.until ? item.until > Date.now() : poll(item.available) === "available"));
+                    if (step) {
+                        try {
+                            withEditor(() => {
+                                showStage(step.label);
+                                if (!step.until) {
+                                    step.until = Date.now() + step.timeout;
+                                    if (step.mode === "schedule") poll("schedule-reset");
+                                }
+                                const state = step.mode === "bilibili-tags" ? stepBilibiliTags() : poll(step.mode);
+                                if (typeof state === "string" && state !== "wait") step.done = true;
+                            });
+                        } catch (_) {
+                            checkStop();
+                            step.done = true;
+                        }
+                    } else {
+                        showStage("等待视频上传完成");
                     }
                 }
             }
             delay(draft.platform === "x" ? 1 : 0.5);
         }
         throw Error("平台尚未确认视频和配文，请在 Safari 检查上传进度和稿件。");
+    }
+
+    function finishDraft(result, douyinReview, {needsCoverReview, topicWarning, pageWarning}, deadline) {
+        let scheduled, scheduleReceipt;
+        if (draft.schedule) {
+            const scheduleTimeout = youtube ? 90000 : 24000;
+            let scheduleDeadline;
+            scheduled = waitFor(() => {
+                if (scheduleDeadline && Date.now() >= scheduleDeadline) return "SCHEDULE_REVIEW";
+                const state = withEditor(() => {
+                    showStage("核对平台定时");
+                    if (!scheduleDeadline) {
+                        scheduleDeadline = Date.now() + scheduleTimeout;
+                        poll("schedule-reset");
+                    }
+                    return poll("schedule");
+                });
+                return typeof state === "string" && state.startsWith("SCHEDULE_") ? state : undefined;
+            }, Math.max(scheduleTimeout, deadline - Date.now()), 0.35);
+            checkStop();
+            scheduleReceipt = poll("schedule-diagnostics");
+        }
+        topicWarning ||= checkBilibiliTags();
+        const warnings = [pageWarning && "Safari 页面回读 · " + pageWarning, topicWarning].filter(Boolean).join(" · ");
+        if (draft.schedule) {
+            if (warnings) throw Error(warnings + (scheduled === "SCHEDULE_FIELDS"
+                ? " 定时" + scheduleReceipt + "。"
+                : " 定时未确认" + (scheduleReceipt ? " · " + scheduleReceipt : "。")));
+            if ((!scheduled || scheduled === "SCHEDULE_REVIEW") &&
+                ["facebook", "instagram"].includes(draft.platform) && poll("manual-post-ready") === "available") {
+                return needsCoverReview ? "COVER_AND_MANUAL_POST" : "MANUAL_POST";
+            }
+            if ((!scheduled || scheduled === "SCHEDULE_REVIEW") && scheduleReceipt) {
+                throw Error("素材已填稿，定时未确认 · " + scheduleReceipt + "。");
+            }
+            if (needsCoverReview) return scheduled === "SCHEDULE_FIELDS"
+                ? "SCHEDULED_REVIEW_COVER" : "COVER_AND_SCHEDULE_REVIEW";
+            if (douyinReview) return "COPY_AND_SCHEDULE_REVIEW";
+            return scheduled || "SCHEDULE_REVIEW";
+        }
+        if (warnings) throw Error(warnings);
+        if (youtube) {
+            showStage("核对 YouTube 发布确认页");
+            const review = waitFor(() => {
+                checkStop();
+                const state = poll("youtube-publish-screen");
+                return ["ready", "audience"].includes(state) ? state : undefined;
+            }, 90000, 0.35);
+            checkStop();
+            if (review === "audience") throw Error("成片已上传，请在 Safari 确认 YouTube 视频受众。");
+            if (review !== "ready") throw Error("成片已上传，YouTube 发布确认页尚未就绪。请在 Safari 核对。");
+            return needsCoverReview ? "COVER_AND_MANUAL_POST" : "MANUAL_POST";
+        }
+        if (result === "review-length") return "REVIEW_BOTH";
+        if (poll("schedule-status") === "SCHEDULE_REVIEW") {
+            return needsCoverReview ? "COVER_AND_SCHEDULE_REVIEW" : "SCHEDULE_REVIEW";
+        }
+        return needsCoverReview ? "REVIEW_COVER" : result.toUpperCase().replace("-", "_");
     }
 
     function setBilibiliCategory() {
@@ -341,6 +566,67 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
         throw Error("草稿已带入，请在 Safari 核对尚未关联的话题。");
     }
 
+    function stepBilibiliTags() {
+        const state = poll("bilibili-tags");
+        if (typeof state === "string" && state.startsWith("bilibili-tag-click ")) {
+            clickBilibiliTag(JSON.parse(state.slice("bilibili-tag-click ".length)));
+            return "wait";
+        }
+        return state;
+    }
+
+    function addBilibiliTags() {
+        showStage("填写 B 站标签");
+        const result = waitFor(() => {
+            checkStop();
+            const state = stepBilibiliTags();
+            return state !== "wait" && typeof state === "string" ? state : undefined;
+        }, 35000, 0.25);
+        checkStop();
+        if (result === "bilibili-tags-ready") return null;
+        const extraPrefix = "bilibili-tags-extra ";
+        if (result?.startsWith(extraPrefix)) {
+            const extra = JSON.parse(result.slice(extraPrefix.length));
+            return "B 站未确认删除旧标签「" + extra.join("、") + "」，请在 Safari 核对标签。";
+        }
+        const mismatch = "bilibili-tags-mismatch ";
+        if (result?.startsWith(mismatch)) {
+            const actual = JSON.parse(result.slice(mismatch.length));
+            return "B 站标签回读与预期不一致，网页现有「" + actual.join("、") + "」，请在 Safari 核对。";
+        }
+        const prefix = "bilibili-tags-review ";
+        const names = result?.startsWith(prefix) ? JSON.parse(result.slice(prefix.length)) : draft.topics;
+        return "草稿已带入，请在 Safari 的「标签」栏核对「" + names.join("、") + "」。";
+    }
+
+    function checkBilibiliTags() {
+        if (draft.platform !== "bilibili" || !draft.topics) return null;
+        const receipt = poll("bilibili-tags-receipt");
+        if (receipt === "bilibili-tags-ready") return null;
+        const prefix = "bilibili-tags-mismatch ";
+        const actual = receipt?.startsWith(prefix) ? JSON.parse(receipt.slice(prefix.length)) : null;
+        return "B 站标签最终回读未通过" + (actual ? "，网页现有「" + actual.join("、") + "」" : "") + "。请在 Safari 核对。";
+    }
+
+    function clickBilibiliTag(point) {
+        try {
+            ObjC.import("CoreGraphics");
+            if (!$.CGPreflightPostEventAccess() || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return;
+            const isCurrent = () => safari.frontmost() && win.index() === 1 && win.currentTab().url() === tab.url();
+            if (!isCurrent()) return;
+            const location = $.CGPointMake(point.x, point.y);
+            // The next chip may occupy exactly the same point as the last one.
+            $.CGEventPost(0, $.CGEventCreateMouseEvent(null, 5, $.CGPointMake(point.x - 8, point.y), 0));
+            delay(0.06);
+            $.CGEventPost(0, $.CGEventCreateMouseEvent(null, 5, location, 0));
+            delay(0.12);
+            checkStop();
+            if (!isCurrent() || poll("bilibili-tag-target") !== "bilibili-target-verified") return;
+            $.CGEventPost(0, $.CGEventCreateMouseEvent(null, 1, location, 0));
+            $.CGEventPost(0, $.CGEventCreateMouseEvent(null, 2, location, 0));
+        } catch (_) { checkStop(); }
+    }
+
     function hoverCover(value) {
         if (requestedHover || draft.platform !== "xiaohongshu") return;
         requestedHover = true;
@@ -360,9 +646,18 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
         showStage("打开小红书封面：可在 Safari 点击「编辑封面」");
     }
 
-    function waitForCover(mode, acceptable, timeout = 25000) {
+    function waitForCover(mode, acceptable, timeout = 25000, focusAfter = 0) {
+        const focusAt = Date.now() + focusAfter;
         const result = waitFor(() => {
-            const value = poll(mode);
+            let value = poll(mode);
+            if (focusAfter && !tiktokCoverFocused && !acceptable.includes(value) && Date.now() >= focusAt) {
+                // Safari can defer TikTok's post-upload preview while its tab is inactive.
+                const focused = withForeground(() => {
+                    tiktokCoverFocused = true;
+                    return poll(mode);
+                });
+                if (focused !== "foreground-busy") value = focused;
+            }
             if (mode === "cover-begin" && typeof value === "string" && value.startsWith("hover ")) hoverCover(value);
             if (value === "cover-input-missing" && stage !== "查找封面上传控件") showStage("查找封面上传控件");
             if (value === "cover-preview-missing" && stage !== "等待封面预览") showStage("等待封面预览");
@@ -388,8 +683,11 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
         requestedHover = false;
         const slots = covers.flatMap((_, index) => ["transfer " + index, "check " + index]);
         for (let attempt = 0; attempt <= covers.length; attempt++) {
-            showStage("打开封面编辑器");
-            const status = waitForCover("cover-begin", ["confirmed", "finish", ...slots], early ? 6000 : 25000);
+            const tiktok = draft.platform === "tiktok";
+            showStage(tiktok && !early ? "等待 TikTok 封面可编辑" : "打开封面编辑器");
+            const status = waitForCover("cover-begin", ["confirmed", "finish", ...slots],
+                early ? 6000 : tiktok ? 300000 : overseas ? 10000 : 25000,
+                tiktok && !early ? 12000 : 0);
             if (status === "confirmed") return;
             if (status === "finish") break;
             const [action, index] = status.split(" ");
@@ -405,7 +703,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                 checkStop();
                 if (step(win, tab, "cover-upload") !== "submitted") throw Error("网页未接收封面。");
             }
-            waitForCover("cover-check", ["accepted"], 35000);
+            waitForCover("cover-check", ["accepted"], overseas ? 15000 : 35000);
         }
         showStage("核对封面");
         waitForCover("cover-finish", ["confirmed"]);

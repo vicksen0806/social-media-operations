@@ -5,6 +5,13 @@ import SwiftUI
 enum StudioPreferences {
     static let domain = "local.personal-brand.content-workflows"
     static var store: UserDefaults { UserDefaults(suiteName: domain) ?? .standard }
+
+    static var distributionStore: UserDefaults {
+        guard let beta = Bundle.main.object(forInfoDictionaryKey: "StudioBetaNumber") as? String else {
+            return store
+        }
+        return UserDefaults(suiteName: domain + ".distribution.beta." + beta) ?? .standard
+    }
 }
 
 @main
@@ -121,6 +128,7 @@ private struct PrivateMediaWindow: View {
                 let showsDistribution = mediaSelection == "内容分发"
                 widePage(minimumWidth: 535) {
                     DistributionView(running: $working)
+                        .defaultAppStorage(StudioPreferences.distributionStore)
                 }
                 .opacity(showsDistribution ? 1 : 0)
                 .allowsHitTesting(showsDistribution)

@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 
 enum VideoDraftPlatform: String, CaseIterable, Sendable {
     case x, xiaohongshu, douyin, bilibili
+    case tiktok, instagram, youtube, facebook
 
     var name: String {
         switch self {
@@ -12,13 +13,48 @@ enum VideoDraftPlatform: String, CaseIterable, Sendable {
         case .xiaohongshu: "小红书"
         case .douyin: "抖音"
         case .bilibili: "B站"
+        case .tiktok: "TikTok"
+        case .instagram: "Instagram"
+        case .youtube: "YouTube"
+        case .facebook: "Facebook"
+        }
+    }
+
+    static let overseas: [Self] = [.tiktok, .instagram, .youtube, .facebook]
+
+    var isOverseas: Bool { Self.overseas.contains(self) }
+    var usesNewYorkSchedule: Bool { isOverseas || self == .x }
+
+    func copyLengthWarning(title: String, body: String) -> String? {
+        let limits: (title: Int?, body: Int?)
+        switch self {
+        case .douyin: limits = (30, 1000)
+        case .xiaohongshu: limits = (20, nil)
+        case .bilibili: limits = (80, 2000)
+        case .youtube: limits = (100, 5000)
+        default: return nil
+        }
+        let warnings = [("标题", title.utf16.count, limits.title), ("正文", body.utf16.count, limits.body)].compactMap { label, count, limit -> String? in
+            guard let limit, count > limit else { return nil }
+            return "\(label) \(count)/\(limit) 字"
+        }
+        return warnings.isEmpty ? nil : warnings.joined(separator: " · ") + "，仍可填稿。"
+    }
+
+    var minimumScheduleLead: TimeInterval {
+        switch self {
+        case .douyin: 120 * 60
+        case .bilibili: 5 * 60
+        case .xiaohongshu: 60 * 60
+        case .tiktok: 15 * 60
+        default: 0
         }
     }
 
     var accountKey: String { "distribution." + rawValue + ".profile" }
     var coverSlots: [VideoCoverRatio] {
         switch self {
-        case .x: []
+        case .x, .tiktok, .instagram, .youtube, .facebook: []
         case .xiaohongshu: [.portrait]
         case .douyin: [.portrait, .landscape]
         case .bilibili: [.landscape, .wide]
@@ -29,12 +65,14 @@ enum VideoDraftPlatform: String, CaseIterable, Sendable {
 
 enum VideoCoverRatio: String, CaseIterable, Sendable {
     case portrait = "3:4"
+    case vertical = "9:16"
     case landscape = "4:3"
     case wide = "16:9"
 
     var value: Double {
         switch self {
         case .portrait: 3.0 / 4
+        case .vertical: 9.0 / 16
         case .landscape: 4.0 / 3
         case .wide: 16.0 / 9
         }
@@ -51,9 +89,30 @@ enum VideoCoverRatio: String, CaseIterable, Sendable {
     }
 }
 
+enum DistributionMedia: Sendable {
+    case video(URL)
+    case images([URL])
+
+    var video: URL? {
+        if case let .video(file) = self { return file }
+        return nil
+    }
+
+    var images: [URL] {
+        if case let .images(files) = self { return files }
+        return []
+    }
+
+    static func selection(_ files: [URL]) throws -> Self {
+        if files.count == 1, let file = files.first, VideoMaterials.isVideo(file) { return .video(file) }
+        if !files.isEmpty, files.allSatisfy(VideoMaterials.isImage) { return .images(files) }
+        throw DistributionError.message("请一次选择一个视频，或选择一张以上的图片。")
+    }
+}
+
 struct VideoMaterials {
     var project: URL?
-    var video: URL?
+    var media: DistributionMedia?
     var markdown: URL?
     var covers: [VideoCoverRatio: URL] = [:]
 
@@ -76,20 +135,42 @@ struct VideoMaterials {
             }
         }
         let projectCopy = copy.first { $0.lastPathComponent.lowercased() == "project.md" }
-        let namedCovers = files.filter { file in
-            file.deletingPathExtension().lastPathComponent.lowercased()
-                .split(whereSeparator: { "-_ .".contains($0) }).contains("cover")
+        let images = files.filter(isImage)
+        let namedCovers = images.filter(isNamedCover)
+        let pictures = images.filter { !isNamedCover($0) }.sorted {
+            $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending
         }
         let coverGroups = Dictionary(grouping: namedCovers.compactMap { url in VideoCoverRatio.detect(url).map { ($0, url) } },
                                      by: { $0.0 })
         let covers = coverGroups.compactMapValues { $0.count == 1 ? $0.first?.1 : nil }
-        return Self(project: folder, video: single(exports.isEmpty ? movies : exports),
+        let media: DistributionMedia?
+        if let export = single(exports) {
+            media = .video(export)
+        } else if movies.isEmpty && !pictures.isEmpty {
+            media = .images(pictures)
+        } else if pictures.isEmpty, let movie = single(movies) {
+            media = .video(movie)
+        } else {
+            media = nil
+        }
+        return Self(project: folder, media: media,
                     markdown: projectCopy ?? single(copy.isEmpty ? markdowns : copy), covers: covers)
     }
 
     static func isVideo(_ url: URL) -> Bool {
         let type = UTType(filenameExtension: url.pathExtension)
         return type?.conforms(to: .movie) == true || type?.conforms(to: .video) == true
+    }
+
+    static func isImage(_ url: URL) -> Bool {
+        guard UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) == true,
+              let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return false }
+        return CGImageSourceGetCount(source) > 0
+    }
+
+    private static func isNamedCover(_ url: URL) -> Bool {
+        let name = url.deletingPathExtension().lastPathComponent.lowercased()
+        return name.split(whereSeparator: { "-_ .".contains($0) }).contains("cover") || name.hasPrefix("封面")
     }
 
     private static func single<T>(_ candidates: [T]) -> T? {
@@ -107,6 +188,8 @@ struct VideoDraft: Encodable, Sendable {
     let body: String
     let covers: [Cover]
     let topics: [String]?
+    var schedule: DistributionSchedule? = nil
+    var youtubeMadeForKids: Bool? = nil
 
     struct Cover: Encodable, Sendable {
         let ratio: String
@@ -127,10 +210,14 @@ struct VideoDraft: Encodable, Sendable {
         }
         let copy = try String(contentsOf: markdown, encoding: .utf8)
         let post = try PublicationPacket.videoPost(copy, key: platform.rawValue, name: platform.name)
-        let copyBody = topics == nil ? post.body : PublicationTopics.body(post.body, replacingTailWith: [])
+        let nativeTopics = platform == .douyin || platform == .xiaohongshu || platform == .bilibili
+        let copyBody = topics.map {
+            PublicationTopics.body(post.body, replacingTailWith: nativeTopics ? [] : $0)
+        } ?? post.body
         let body = platform == .x && !post.title.isEmpty ? post.title + "\n\n" + copyBody : copyBody
         guard !body.isEmpty else { throw DistributionError.message("请提供" + platform.name + "正文。") }
-        let images = try platform.coverSlots.map { ratio in
+        let ratios: [VideoCoverRatio] = platform.isOverseas && covers[.vertical] != nil ? [.vertical] : platform.coverSlots
+        let images = try ratios.map { ratio in
             guard let url = covers[ratio], VideoCoverRatio.detect(url) == ratio,
                   let source = CGImageSourceCreateWithURL(url as CFURL, nil),
                   let identifier = CGImageSourceGetType(source),
@@ -144,19 +231,35 @@ struct VideoDraft: Encodable, Sendable {
             }
             return Cover(ratio: ratio.rawValue, fileName: url.lastPathComponent, mimeType: mime, bytes: bytes)
         }
-        let draft = Self(platform: platform.rawValue, videoPath: video.path, fileName: video.lastPathComponent,
+        var draft = Self(platform: platform.rawValue, videoPath: video.path, fileName: video.lastPathComponent,
                          size: size, mimeType: type?.preferredMIMEType ?? "application/octet-stream",
-                         title: post.title, body: body, covers: images, topics: topics?.isEmpty == false ? topics : nil)
+                         title: post.title, body: body, covers: images,
+                         topics: platform == .bilibili ? (topics ?? []) : nativeTopics && topics?.isEmpty == false ? topics : nil)
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
         var hash = SHA256()
         hash.update(data: try encoder.encode(draft))
         hash.update(data: Data(String(values.contentModificationDate?.timeIntervalSince1970 ?? 0).utf8))
+        if platform == .youtube {
+            let lines = copy.components(separatedBy: .newlines)
+            if let heading = lines.firstIndex(where: {
+                $0.trimmingCharacters(in: .whitespaces).caseInsensitiveCompare("## YouTube Audience") == .orderedSame
+            }) {
+                let audience = lines.dropFirst(heading + 1)
+                    .prefix { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("#") }
+                    .joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                switch audience {
+                case "not made for kids": draft.youtubeMadeForKids = false
+                case "made for kids": draft.youtubeMadeForKids = true
+                default: throw DistributionError.message("请在 YouTube Audience 下填写 Made for kids 或 Not made for kids。")
+                }
+            }
+        }
         return (draft, hash.finalize().map { String(format: "%02x", $0) }.joined())
     }
 
     func open(in profile: SafariTarget, token: String, batch: VideoDraftBatch? = nil,
-              progress: @escaping @MainActor @Sendable (String) -> Void) async throws -> SafariDraftResult {
+              schedule: DistributionSchedule? = nil, progress: @escaping @MainActor @Sendable (String) -> Void) async throws -> SafariDraftResult {
         let files = FileManager.default
         guard let driver = Bundle.main.url(forResource: "video-draft", withExtension: "js"),
               let editor = Bundle.main.url(forResource: "video-fill", withExtension: "js") else {
@@ -169,7 +272,9 @@ struct VideoDraft: Encodable, Sendable {
         try files.createDirectory(at: scratch, withIntermediateDirectories: false)
         defer { try? files.removeItem(at: scratch) }
         let payload = scratch.appendingPathComponent("draft.json")
-        try JSONEncoder().encode(self).write(to: payload, options: .atomic)
+        var draft = self
+        draft.schedule = schedule
+        try JSONEncoder().encode(draft).write(to: payload, options: .atomic)
         let stopFile = scratch.appendingPathComponent("stop")
         let progressFile = scratch.appendingPathComponent("stop.progress")
         let monitor = Task {

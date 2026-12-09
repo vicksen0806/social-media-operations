@@ -6,28 +6,32 @@ struct PublicationTopics: Sendable {
     let names: [String]
 
     init(_ input: String) throws {
+        let words = input.split { character in
+            character.isWhitespace || "、，,".contains(character)
+        }
+        if words.isEmpty, input.contains(where: { !$0.isWhitespace }) {
+            throw DistributionError.message("没有识别到话题。请输入话题名称，或清空话题框。")
+        }
         var seen = Set<String>()
         var names: [String] = []
-        for word in input.split(whereSeparator: \.isWhitespace) {
-            guard word.first == "#" || word.first == "＃", word.count > 1,
-                  word.dropFirst().allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" }) else {
-                throw DistributionError.message("每个话题请以 # 开头，并用空格隔开。话题可用文字、数字和下划线。")
+        for word in words {
+            let hasHash = word.first == "#" || word.first == "＃"
+            let name = hasHash ? word.dropFirst() : word
+            guard !name.isEmpty,
+                  name.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" }) else {
+                throw DistributionError.message("无法识别话题「\(word.prefix(24))」。话题可用文字、数字和下划线，话题之间可用顿号、逗号、空格或换行。")
             }
-            let name = String(word.dropFirst())
-            if seen.insert(name).inserted { names.append(name) }
+            let label = String(name)
+            if seen.insert(label).inserted { names.append(label) }
         }
         self.names = names
     }
 
     static func routed(_ inputs: [VideoDraftPlatform: String], to platform: VideoDraftPlatform) throws -> [String]? {
-        switch platform {
-        case .bilibili: return []
-        case .x: return nil
-        case .douyin, .xiaohongshu:
-            let names = try PublicationTopics(inputs[platform, default: ""]).names
-            guard !names.isEmpty else { return nil }
-            return platform == .douyin ? Array(names.prefix(5)) : names
-        }
+        let names = try PublicationTopics(inputs[platform, default: ""]).names
+        if platform == .bilibili, names.count > 10 { throw DistributionError.message("B 站最多添加 10 个标签。") }
+        guard !names.isEmpty else { return platform == .bilibili ? [] : nil }
+        return platform == .douyin ? Array(names.prefix(5)) : names
     }
 
     static func body(_ source: String, replacingTailWith topics: [String]) -> String {
@@ -41,6 +45,10 @@ struct PublicationTopics: Sendable {
 
 struct PublicationPacket {
     typealias Post = DistributionJob.Copy.Post
+
+    private static let domesticCopy = Section(key: "shared", name: "发布文案")
+    private static let overseasCopy = Section(key: "overseas", name: "Publication Copy", usesEnglishFields: true)
+    private static let legacyOverseasHeading = "Caption"
 
     struct MarkdownSelection: Equatable {
         private let id = UUID()
@@ -64,9 +72,11 @@ struct PublicationPacket {
     private struct Section: Equatable {
         let key: String
         let name: String
+        var usesEnglishFields = false
         var bodyOnly: Bool { key == "x" }
 
         func matches(_ heading: String) -> Bool {
+            if usesEnglishFields { return name.caseInsensitiveCompare(heading) == .orderedSame }
             if key == "bilibili" {
                 return ["b站", "哔哩哔哩", "bilibili"].contains(heading.filter { !$0.isWhitespace }.lowercased())
             }
@@ -82,28 +92,129 @@ struct PublicationPacket {
         try parseSections(text, sections: DraftPlatform.allCases.map(section), requested: requested.map(section))
     }
 
+    static func schedulePreset(for text: String) -> DistributionSchedulePreset? {
+        let headings = text.components(separatedBy: .newlines).compactMap(sectionHeading)
+        let domestic = headings.contains(where: domesticCopy.matches)
+        let overseas = headings.contains { overseasCopy.matches($0) || isLegacyOverseasHeading($0) }
+        guard domestic != overseas else { return nil }
+        return overseas ? .overseas : .domestic
+    }
+
+    private static func isLegacyOverseasHeading(_ heading: String) -> Bool {
+        heading.caseInsensitiveCompare(legacyOverseasHeading) == .orderedSame
+    }
+
     static func videoPost(_ text: String, key: String, name: String, allowSharedCopy: Bool = true) throws -> Post {
+        try distributionPost(text, key: key, name: name, allowSharedCopy: allowSharedCopy, requireDedicatedCopy: true)
+    }
+
+    private static func distributionPost(_ text: String, key: String, name: String, allowSharedCopy: Bool = true,
+                                         requireDedicatedCopy: Bool = false) throws -> Post {
         let requested = Section(key: key, name: name)
-        let shared = Section(key: "shared", name: "发布文案")
+        let shared = domesticCopy
         let lines = text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+        let titleOverride = key == "bilibili" ? try bilibiliTitle(lines) : nil
         let sections = lines.indices.compactMap { index -> (heading: String, index: Int)? in
             sectionHeading(lines[index]).map { ($0, index) }
         }
-        if allowSharedCopy, !sections.contains(where: { requested.matches($0.heading) }) {
-            let sharedSections = sections.enumerated().filter { shared.matches($0.element.heading) }
-            let withCopy = sharedSections.contains { offset, section in
-                let end = offset + 1 < sections.count ? sections[offset + 1].index : lines.count
-                return lines[(section.index + 1)..<end].contains {
-                    ["### 标题", "### 正文"].contains($0.trimmingCharacters(in: .whitespaces))
-                }
+        let useShared = allowSharedCopy && !sections.contains { requested.matches($0.heading) }
+        if useShared, VideoDraftPlatform(rawValue: key)?.isOverseas == true {
+            if sections.contains(where: { overseasCopy.matches($0.heading) }),
+               let post = try parseSections(text, sections: [overseasCopy], requested: overseasCopy)[overseasCopy.key] {
+                return try overseasPost(title: post.title, body: post.body, key: key)
             }
-            if withCopy, let post = try parseSections(text, sections: [shared], requested: shared)[shared.key] {
-                return post
+            if let index = sections.firstIndex(where: { isLegacyOverseasHeading($0.heading) }) {
+                let end = index + 1 < sections.count ? sections[index + 1].index : lines.count
+                let body = lines[(sections[index].index + 1)..<end].joined(separator: "\n")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !body.isEmpty else { throw DistributionError.message("Caption 小节为空。") }
+                let heading = lines.first(where: { $0.hasPrefix("# ") }).map { String($0.dropFirst(2)) }
+                let title = (heading ?? body.components(separatedBy: "\n")[0]).trimmingCharacters(in: .whitespaces)
+                return try overseasPost(title: title, body: body, key: key)
             }
         }
-        let posts = try parseSections(text, sections: [requested], requested: requested)
+        if useShared {
+            let sharedSections = sections.enumerated().compactMap { offset, section -> ArraySlice<String>? in
+                guard shared.matches(section.heading) else { return nil }
+                let end = offset + 1 < sections.count ? sections[offset + 1].index : lines.count
+                return lines[(section.index + 1)..<end]
+            }
+            if let post = try platformPost(in: sharedSections, requested: requested, titleOverride: titleOverride) { return post }
+            if requireDedicatedCopy && (key == "douyin" || key == "xiaohongshu") {
+                throw DistributionError.message("缺少" + name + "专属文案，请在「发布文案」下补充「" + name + "版」的标题和正文。")
+            }
+            if let titleOverride {
+                let xiaohongshu = section(.xiaohongshu)
+                if sections.contains(where: { xiaohongshu.matches($0.heading) }),
+                   let post = try parseSections(text, sections: [xiaohongshu], requested: xiaohongshu, titleOverride: titleOverride)[xiaohongshu.key] {
+                    return post
+                }
+                if let post = try platformPost(in: sharedSections, requested: xiaohongshu, titleOverride: titleOverride) { return post }
+            }
+            let commonSections = sharedSections.flatMap { section -> [String] in
+                let common = section.prefix { raw in
+                    let heading = raw.trimmingCharacters(in: .whitespaces)
+                    return !heading.hasPrefix("### ") || !heading.hasSuffix("版")
+                }
+                let hasFields = common.contains { ["### 标题", "### 正文", "### 标题/正文"].contains($0.trimmingCharacters(in: .whitespaces)) }
+                return hasFields ? ["## " + shared.name] + common : []
+            }
+            if !commonSections.isEmpty,
+               let post = try parseSections(commonSections.joined(separator: "\n"), sections: [shared], requested: shared, titleOverride: titleOverride)[shared.key] {
+                return post
+            }
+            if titleOverride != nil {
+                throw DistributionError.message("缺少 B 站简介，请补充 B 站版、小红书版或共用正文。")
+            }
+        }
+        let posts = try parseSections(text, sections: [requested], requested: requested, titleOverride: titleOverride)
         guard let post = posts[key] else { throw DistributionError.message("缺少" + name + "文案") }
         return post
+    }
+
+    private static func bilibiliTitle(_ lines: [String]) throws -> String {
+        var trim = CharacterSet.whitespaces
+        trim.insert(charactersIn: "\u{FEFF}")
+        let heading = lines.lazy.map { $0.trimmingCharacters(in: trim) }.first { !$0.isEmpty } ?? ""
+        guard let marker = heading.range(of: #"^#[ \t]+"#, options: .regularExpression) else {
+            throw DistributionError.message("请在 Markdown 第一行用 # 写 B 站投稿标题。")
+        }
+        let title = heading[marker.upperBound...].replacingOccurrences(of: #"[ \t]+#+$"#, with: "", options: .regularExpression)
+        guard !title.isEmpty else {
+            throw DistributionError.message("请填写 Markdown 第一行的 B 站标题。")
+        }
+        return title
+    }
+
+    private static func platformPost(in sharedSections: [ArraySlice<String>], requested: Section, titleOverride: String?) throws -> Post? {
+        var matchingBlocks: [ArraySlice<String>] = []
+        for section in sharedSections {
+            let starts = section.indices.filter {
+                section[$0].trimmingCharacters(in: .whitespaces).hasPrefix("### ")
+            }
+            for (offset, start) in starts.enumerated() {
+                let heading = section[start].trimmingCharacters(in: .whitespaces).dropFirst(4)
+                guard heading.hasSuffix("版"), requested.matches(String(heading.dropLast())) else { continue }
+                let end = offset + 1 < starts.count ? starts[offset + 1] : section.endIndex
+                matchingBlocks.append(section[(start + 1)..<end])
+            }
+        }
+        guard !matchingBlocks.isEmpty else { return nil }
+        guard matchingBlocks.count == 1 else { throw DistributionError.message(requested.name + "分区重复") }
+        let body = matchingBlocks[0].map { line in
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            return ["#### 标题", "#### 正文", "#### 标题/正文"].contains(trimmed) ? String(trimmed.dropFirst()) : line
+        }
+        let text = (["## " + requested.name] + body).joined(separator: "\n")
+        return try parseSections(text, sections: [requested], requested: requested, titleOverride: titleOverride)[requested.key]
+    }
+
+    private static func overseasPost(title: String, body: String, key: String) throws -> Post {
+        guard key == "youtube" else { return Post(title: "", body: body) }
+        guard !title.isEmpty else {
+            throw DistributionError.message("请填写 YouTube 标题。")
+        }
+        return Post(title: title, body: body)
     }
 
     private static func sectionHeading(_ raw: String) -> String? {
@@ -112,15 +223,15 @@ struct PublicationPacket {
         return String(line.dropFirst(3)).trimmingCharacters(in: .whitespaces)
     }
 
-    private static func parseSections(_ text: String, sections: [Section], requested: Section?) throws -> [String:Post] {
+    private static func parseSections(_ text: String, sections: [Section], requested: Section?, titleOverride: String? = nil) throws -> [String:Post] {
         var posts = [String:Post](), platform: Section?, title = "", lines = [String]()
         var field = ""
         func finish() throws {
             guard let platform else { return }
             let body = lines.joined(separator:"\n").trimmingCharacters(in:.whitespacesAndNewlines)
-            let post = Post(title: title, body: body)
+            let post = Post(title: titleOverride ?? title, body: body)
             let draft = platform.key == "xianyu" ? post.forXianyu : post
-            guard !draft.body.isEmpty, platform.bodyOnly || !title.isEmpty else {
+            guard !draft.body.isEmpty, platform.bodyOnly || !post.title.isEmpty else {
                 throw DistributionError.message("请检查" + platform.name + "的标题和正文")
             }
             guard posts[platform.key] == nil else { throw DistributionError.message(platform.name + "分区重复") }
@@ -138,12 +249,20 @@ struct PublicationPacket {
                     platform = next
                 }
                 title = ""; lines = []; field = platform?.bodyOnly == true ? "正文" : ""
-            } else if line == "### 标题" { field = "标题" }
-            else if line == "### 正文" || line == "### 标题/正文" { field = "正文" }
-            else if platform != nil {
+            } else if let platform {
+                if platform.usesEnglishFields {
+                    if line.lowercased() == "### title" { field = "标题"; continue }
+                    if line.lowercased() == "### description" { field = "正文"; continue }
+                } else {
+                    if line == "### 标题" { field = "标题"; continue }
+                    if line == "### 正文" || line == "### 标题/正文" { field = "正文"; continue }
+                }
                 if field == "正文" { lines.append(raw) }
                 else if !line.isEmpty {
-                    guard field == "标题", title.isEmpty else { throw DistributionError.message("请按示例使用 ### 标题 和 ### 正文") }
+                    guard field == "标题", title.isEmpty else {
+                        let fields = platform.usesEnglishFields ? "### Title 和 ### Description" : "### 标题 和 ### 正文"
+                        throw DistributionError.message("请按示例使用 " + fields)
+                    }
                     title = line
                 }
             }
@@ -162,21 +281,28 @@ struct PublicationPacket {
         return try prepare(images: images, text: text, posts: parse(text), markdown: markdown, project: project)
     }
 
+    static func imagePost(_ text: String, platform: DraftPlatform) throws -> Post {
+        if let post = try? parse(text, for: platform)[platform.rawValue] { return post }
+        let post = try distributionPost(text, key: platform.rawValue, name: platform.name)
+        if platform == .x && !post.title.isEmpty {
+            return Post(title: "", body: post.title + "\n\n" + post.body)
+        }
+        return post
+    }
+
     static func prepare(images: [URL], markdown: URL, platform: DraftPlatform, topics: [String]? = nil) throws -> DistributionJob {
         if platform == .x && images.count > 4 { throw DistributionError.message("X 单篇最多 4 张配图") }
         let text = try String(contentsOf: markdown, encoding: .utf8)
-        var posts = try parse(text, for: platform)
-        if let topics, let post = posts[platform.rawValue] {
-            let body = PublicationTopics.body(post.body, replacingTailWith: topics)
-            posts[platform.rawValue] = Post(title: post.title, body: body)
-            let adjusted = "## " + platform.name + "\n\n### 标题\n" + post.title + "\n\n### 正文\n" + body
-            return try prepare(images: images, text: adjusted, posts: posts, markdown: markdown, scope: platform)
-        }
+        let post = try imagePost(text, platform: platform)
         // Reuse an older packet only when it can produce the same valid draft for this channel.
-        if let shared = try? parse(text), shared.count == 1 || !images.isEmpty {
+        if topics == nil, let shared = try? parse(text), shared[platform.rawValue] != nil,
+           shared.count == 1 || !images.isEmpty {
             return try prepare(images: images, text: text, posts: shared, markdown: markdown)
         }
-        return try prepare(images: images, text: text, posts: posts, markdown: markdown, scope: platform)
+        let body = topics.map { PublicationTopics.body(post.body, replacingTailWith: $0) } ?? post.body
+        let posts = [platform.rawValue: Post(title: post.title, body: body)]
+        let adjusted = "## " + platform.name + "\n\n### 标题\n" + post.title + "\n\n### 正文\n" + body
+        return try prepare(images: images, text: adjusted, posts: posts, markdown: markdown, scope: platform)
     }
 
     private static func prepare(images: [URL], text: String, posts: [String: Post], markdown: URL,

@@ -3,33 +3,17 @@ import ServiceManagement
 import SwiftUI
 import XPC
 
-struct SystemTimeZoneControl: View {
-    private enum Zone: String, CaseIterable, Sendable {
-        case beijing = "Asia/Shanghai"
-        case newYork = "America/New_York"
-
-        var title: String {
-            switch self {
-            case .beijing: "北京时间"
-            case .newYork: "纽约时间"
-            }
-        }
-
-        static var current: Self? {
-            Self(rawValue: TimeZone.current.identifier)
-        }
-
-    }
-
-    private var service: SMAppService {
-        SMAppService.daemon(plistName: Self.helperIdentifier + ".plist")
+@MainActor
+enum SystemTimeZoneService {
+    static var service: SMAppService {
+        SMAppService.daemon(plistName: helperIdentifier + ".plist")
     }
 
     private static var helperIdentifier: String {
         Bundle.main.bundleIdentifier.map { $0 + ".timezone" } ?? ""
     }
 
-    private static func apply(_ zone: Zone) async throws {
+    private static func apply(_ zone: DistributionTimeZone) async throws {
         guard let requirement = Bundle.main.object(forInfoDictionaryKey: "StudioTimeZoneHelperRequirement") as? String,
               !helperIdentifier.isEmpty else {
             throw DistributionError.message("时区服务的签名信息缺失。")
@@ -66,9 +50,29 @@ struct SystemTimeZoneControl: View {
         }
     }
 
-    @State private var current = Zone.current
+    static func ensure(_ zone: DistributionTimeZone) async throws {
+        NSTimeZone.resetSystemTimeZone()
+        guard DistributionTimeZone.current != zone else { return }
+        guard service.status == .enabled else {
+            throw DistributionError.message("请在页面下方启用并授权时区切换，再分发。")
+        }
+        try Task.checkCancellation()
+        try await apply(zone)
+        for _ in 0..<16 {
+            NSTimeZone.resetSystemTimeZone()
+            if DistributionTimeZone.current == zone { return }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        throw DistributionError.message("未确认系统已切到" + zone.title + "。")
+    }
+}
+
+struct SystemTimeZoneControl: View {
+    @Binding var switching: Bool
+    private var service: SMAppService { SystemTimeZoneService.service }
+
+    @State private var current = DistributionTimeZone.current
     @State private var serviceStatus: SMAppService.Status = .notRegistered
-    @State private var switching = false
     @State private var alert: String?
 
     var body: some View {
@@ -78,7 +82,7 @@ struct SystemTimeZoneControl: View {
                 get: { current },
                 set: { if let zone = $0 { switchTo(zone) } }
             )) {
-                ForEach(Zone.allCases, id: \.self) { zone in
+                ForEach(DistributionTimeZone.allCases, id: \.self) { zone in
                     Text(zone.title).tag(Optional(zone))
                 }
             }
@@ -113,7 +117,7 @@ struct SystemTimeZoneControl: View {
 
     private func refresh() {
         NSTimeZone.resetSystemTimeZone()
-        current = Zone.current
+        current = DistributionTimeZone.current
     }
 
     private func enableService() {
@@ -135,7 +139,7 @@ struct SystemTimeZoneControl: View {
         }
     }
 
-    private func switchTo(_ zone: Zone) {
+    private func switchTo(_ zone: DistributionTimeZone) {
         guard !switching else { return }
         refresh()
         guard current != zone else { return }
@@ -146,7 +150,7 @@ struct SystemTimeZoneControl: View {
                 serviceStatus = service.status
             }
             do {
-                try await Self.apply(zone)
+                try await SystemTimeZoneService.ensure(zone)
                 refresh()
                 if current != zone {
                     alert = "系统仍未使用\(zone.title)。请检查「日期与时间」设置后重试。"

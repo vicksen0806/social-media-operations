@@ -111,10 +111,24 @@ function fillSafari(argv) {
     operation = "核对编辑器结果";
     for (let n = 0; n < 750; n++) {
         const result = JSON.parse(evaluate("return JSON.stringify({state:window[key]?.state, message:window[key]?.message})"));
-        if (result.state === "done") return "READY";
+        if (result.state === "done") return fillSchedule(JSON.parse(readUTF8(payloadPath)).schedule);
         if (result.state === "error") throw Error(result.message || "编辑器未确认填稿。");
         if (result.state !== "running") throw Error("Safari 编辑页已刷新，请检查后重试。");
         delay(0.4);
     }
     throw Error("等待编辑器确认超时，请先在 Safari 核对已填内容。");
+    function fillSchedule(schedule) {
+        if (!schedule) return evaluate("return Boolean(window.__studioNativeSchedule);") ? "SCHEDULE_REVIEW" : "READY";
+        evaluate("delete window.__studioNativeSchedule; return true;");
+        const source = readUTF8(scriptPath.replace(/[^/]+$/, "native-schedule.js"));
+        const request = JSON.stringify(schedule);
+        const until = Date.now() + 24000;
+        while (Date.now() < until) {
+            const result = evaluate("return (" + source + ")('xiaohongshu'," + request + ");");
+            if (typeof result === "string" && result.startsWith("SCHEDULE_")) return result;
+            delay(0.35);
+        }
+        return "SCHEDULE_REVIEW";
+    }
+
 }

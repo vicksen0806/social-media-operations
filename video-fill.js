@@ -3,8 +3,11 @@
     const target = new URL(base);
     const path = location.pathname.replace(/\/$/, "");
     const douyinPost = draft.platform === "douyin" && path === "/creator-micro/content/post/video";
-    const composer = draft.platform === "bilibili" ? "/platform/upload/video/frame" : target.pathname;
-    if (location.origin !== target.origin || (path !== composer && !douyinPost)) return "wait";
+    const composer = draft.platform === "bilibili" ? "/platform/upload/video/frame" : target.pathname.replace(/\/$/, "");
+    const youtubeChannel = draft.platform === "youtube" &&
+        /^\/channel\/[A-Za-z0-9_-]+(?:\/(?:content|videos))?$/.test(path);
+    const facebookReel = draft.platform === "facebook" && /^\/reel\/\d+$/.test(path);
+    if (location.origin !== target.origin || (path !== composer && !douyinPost && !youtubeChannel && !facebookReel)) return "wait";
 
     const key = stateKey + "." + token;
     const saved = sessionStorage.getItem(key);
@@ -13,12 +16,55 @@
         : location.hash === marker);
     if (mode === "probe") return owned ? "owned" : "other";
     if (!owned) return "wait";
+    const visible = node => node.getClientRects().length > 0;
+    const normalize = text => (text || "").replace(/[\u200b\ufeff]/g, "").replace(/\s+/g, " ").trim();
+    const youtube = draft.platform === "youtube";
+    const youtubeUploadComplete = youtube && [...document.querySelectorAll('ytcp-uploads-dialog [aria-label="Upload complete"], ytcp-uploads-dialog [aria-label="上传完成"]')].some(visible);
+    if (youtube && ["begin", "verify", "verify-passive", "youtube-review-resume", "youtube-publish-screen", "schedule"].includes(mode)) {
+        const status = [...document.querySelectorAll('ytcp-uploads-dialog, ytcp-video-upload-progress, [role="alert"], tp-yt-paper-dialog')]
+            .filter(visible).map(node => normalize(node.innerText)).join(" ");
+        if (/daily upload limit reached|每日上传.{0,12}(?:上限|限制)|(?:已达到|已达).{0,12}上传上限/i.test(status)) {
+            throw Error("YouTube 已达每日上传上限，平台未接收成片。请等待配额恢复后重试。");
+        }
+    }
     if (mode === "submission") return ["submitted", "ready"].includes(saved) ? "submitted" : "not-submitted";
+    if (mode === "schedule-status") return window.__studioNativeSchedule ? "SCHEDULE_REVIEW" : "READY";
+    if (mode === "schedule-diagnostics") return window.__studioNativeSchedule?.status || "";
+    if (mode === "schedule-reset" && ["submitted", "ready"].includes(saved)) {
+        delete window.__studioNativeSchedule;
+        return "reset";
+    }
     if (!saved && draft.platform === "xiaohongshu" && location.search !== target.search) return "wait";
 
 
-    const visible = node => node.getClientRects().length > 0;
     const enabled = node => !node.matches(':disabled, [aria-disabled="true"], .disabled, .semi-button-disabled');
+    const overseas = typeof overseasControls === "function" ?
+        overseasControls({platform: draft.platform, visible, enabled, normalize}) : null;
+    if (["schedule", "schedule-available"].includes(mode) &&
+        ["submitted", "ready"].includes(saved) && typeof nativeSchedule === "function") {
+        return nativeSchedule(draft.platform, draft.schedule, mode === "schedule-available", youtube ?
+            flow => overseas.youtubeVisibility(flow, draft.youtubeMadeForKids) : undefined);
+    }
+    if (mode === "youtube-publish-screen") {
+        if (!youtubeUploadComplete || saved !== "ready" || draft.schedule) return "wait";
+        const fields = window[stateKey] ||= {token};
+        return overseas.youtubeVisibility(fields.youtubePublish ||= {}, draft.youtubeMadeForKids, true);
+    }
+    if (mode === "manual-post-ready") return overseas?.manualPost() ? "available" : "wait";
+    if (mode === "facebook-active") {
+        return draft.platform === "facebook" && saved === "transferring" &&
+            document.visibilityState === "visible" && document.hasFocus() &&
+            overseas.facebookComposer(["create reel"]) ? "available" : "wait";
+    }
+    if (mode === "facebook-preview") return overseas?.facebookPreviewReady() ? "available" : "wait";
+    if (mode === "youtube-review-resume") {
+        if (!youtubeUploadComplete || saved !== "ready") return "wait";
+        const dialog = document.querySelector("ytcp-uploads-dialog");
+        const panel = dialog?.querySelector("ytcp-video-visibility-select");
+        const visibleTitle = dialog?.querySelector("#dialog-title, #title, [slot='title']");
+        return panel && visible(panel) && normalize(visibleTitle?.innerText).includes(normalize(draft.title))
+            ? "available" : "wait";
+    }
     const progressPending = node => visible(node) &&
         Number(node.getAttribute("aria-valuenow") || node.value || 0) < Number(node.getAttribute("aria-valuemax") || node.max || 100);
     const specs = {
@@ -45,7 +91,7 @@
             media: 'video, [class*="file-item"], [class*="upload-item"], [class*="video-preview"]'
         }
     };
-    const spec = specs[draft.platform];
+    const spec = overseas?.configuration || specs[draft.platform];
     const docs = [document];
     if (draft.platform === "bilibili") {
         for (const frame of document.querySelectorAll("iframe")) {
@@ -62,13 +108,21 @@
     const find = selector => roots.flatMap(root => [...root.querySelectorAll(selector)]);
     const one = selector => {
         const matches = find(selector).filter(node => visible(node) &&
-            !node.disabled && !node.readOnly && node.getAttribute("aria-disabled") !== "true");
+            !node.disabled && !node.readOnly && !node.closest('[aria-disabled="true"], [aria-readonly="true"], [inert]'));
         return matches.length === 1 ? matches[0] : null;
     };
     const fileInput = () => {
-        const inputs = find('input[type="file"]:not(:disabled)').filter(input => !input.webkitdirectory);
+        const inputs = find('input[type="file"]:not(:disabled)').filter(input => {
+            const root = spec.uploadRoot && input.closest(spec.uploadRoot);
+            return !input.webkitdirectory && (!spec.uploadRoot || (root && visible(root)));
+        });
         const explicit = inputs.filter(input => input.matches(spec.upload || 'input[type="file"]') &&
             /video|\.(?:mp4|mov|m4v|webm|avi|mkv|flv)/i.test(input.accept));
+        if (draft.platform === "facebook" && explicit.length > 1) {
+            const reelInputs = explicit.filter(input => input.parentElement?.parentElement?.querySelector(
+                '[role="button"][aria-label="Upload video for Reel"], button[aria-label="Upload video for Reel"]'));
+            return reelInputs.length === 1 ? reelInputs[0] : null;
+        }
         if (draft.platform === "x") {
             const matches = inputs.filter(input => input.matches(spec.upload));
             return matches.length === 1 ? matches[0] : null;
@@ -79,10 +133,10 @@
     };
 
     const state = window[stateKey];
-    const normalize = text => (text || "").replace(/[\u200b\ufeff]/g, "").replace(/\s+/g, " ").trim();
     const getText = field => {
         if (!field) return "";
         if ("value" in field) return normalize(field.value);
+        if (field.matches(".public-DraftEditor-content")) return normalize(field.innerText);
         const lines = field.querySelectorAll('[data-block="true"], .ace-line');
         return normalize(lines.length ? [...lines].map(node => node.textContent).join("\n") : field.innerText);
     };
@@ -95,6 +149,113 @@
         for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
         return bytes;
     };
+
+    function setBilibiliInput(input, value) {
+        const win = input.ownerDocument.defaultView;
+        const setter = Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, "value").set;
+        setter.call(input, value);
+        input.dispatchEvent(new win.InputEvent("input", {bubbles: true, inputType: "insertText", data: value}));
+        input.dispatchEvent(new win.CompositionEvent("compositionend", {bubbles: true, data: value}));
+        input.dispatchEvent(new win.Event("change", {bubbles: true}));
+    }
+
+    if (["bilibili-tags", "bilibili-tags-available", "bilibili-tag-target", "bilibili-tags-receipt"].includes(mode)) {
+        if (draft.platform !== "bilibili" || !submitted) return "wait";
+        const boxes = find(".tag-container").filter(box => visible(box) && box.querySelector('input[placeholder*="创建标签"], svg.close'));
+        if (boxes.length !== 1) return "wait";
+        const box = boxes[0];
+        const input = box.querySelector('input[placeholder*="创建标签"]');
+        if (mode === "bilibili-tags-available") {
+            const category = one(".video-human-type p.select-item-cont");
+            return input && visible(input) && enabled(input) &&
+                normalize(category?.textContent) === "知识" ? "available" : "wait";
+        }
+        const fields = window[stateKey] ||= {token};
+        const requested = draft.topics || [];
+        const chips = [...box.querySelectorAll("svg.close")].map(icon => ({icon, name: normalize(icon.parentElement.textContent)}));
+        const names = chips.map(chip => chip.name);
+        const snapshot = JSON.stringify(names);
+        const matchesRequested = names.length === requested.length && requested.every(tag => names.includes(tag)) && !normalize(input?.value);
+        if (mode === "bilibili-tags-receipt") return matchesRequested ? "bilibili-tags-ready" : "bilibili-tags-mismatch " + snapshot;
+        if (mode === "bilibili-tag-target") {
+            const probe = fields.bilibiliPointer;
+            return probe?.snapshot === snapshot && probe.icon.isConnected && probe.matched &&
+                probe.icon.contains(probe.icon.ownerDocument.elementFromPoint(probe.x, probe.y)) ? "bilibili-target-verified" : "wait";
+        }
+        const removable = fields.bilibiliTagsCleared ? chips.filter(chip => !requested.includes(chip.name)) : chips;
+        const extra = removable[0];
+        const missing = requested.filter(tag => !names.includes(tag));
+        if (extra || missing.length || names.length !== requested.length) delete fields.bilibiliTagsVerifiedAt;
+        if (extra) {
+            const previous = fields.bilibiliTagRemoval;
+            if (previous?.snapshot === snapshot) {
+                if (Date.now() - previous.at < 750) return "wait";
+                if (!previous.native) {
+                    const doc = extra.icon.ownerDocument;
+                    const win = doc.defaultView;
+                    extra.icon.scrollIntoView({block: "center", inline: "nearest", behavior: "instant"});
+                    const rect = extra.icon.getBoundingClientRect();
+                    const x = Math.round(rect.left + rect.width / 2), y = Math.round(rect.top + rect.height / 2);
+                    if (rect.width && rect.height && extra.icon.contains(doc.elementFromPoint(x, y))) {
+                        fields.bilibiliPointer?.controller.abort();
+                        const controller = new win.AbortController();
+                        const probe = fields.bilibiliPointer = {snapshot, icon: extra.icon, x, y, matched: false, controller};
+                        doc.addEventListener("mousemove", event => {
+                            if (event.isTrusted) {
+                                probe.matched = probe.icon.contains(event.target) && Math.abs(event.clientX - x) <= 2 && Math.abs(event.clientY - y) <= 2;
+                            }
+                        }, {capture: true, signal: controller.signal});
+                        previous.native = true;
+                        previous.at = Date.now();
+                        return "bilibili-tag-click " + JSON.stringify({
+                            x: win.screenX + Math.max(0, win.outerWidth - win.innerWidth) + x,
+                            y: win.screenY + Math.max(0, win.outerHeight - win.innerHeight) + y
+                        });
+                    }
+                }
+                if (Date.now() - previous.at < 1600) return "wait";
+                return "bilibili-tags-extra " + JSON.stringify(removable.map(chip => chip.name));
+            }
+            // Vue can reuse the same icon when a different chip shifts into its position.
+            fields.bilibiliPointer?.controller.abort();
+            delete fields.bilibiliPointer;
+            fields.bilibiliTagRemoval = {snapshot, at: Date.now()};
+            const win = extra.icon.ownerDocument.defaultView;
+            extra.icon.dispatchEvent(new win.MouseEvent("click", {bubbles: true, cancelable: true}));
+            return "wait";
+        }
+        fields.bilibiliTagsCleared = true;
+        fields.bilibiliPointer?.controller.abort();
+        delete fields.bilibiliPointer;
+        delete fields.bilibiliTagRemoval;
+        if (matchesRequested) {
+            fields.bilibiliTagsVerifiedAt ??= Date.now();
+            return Date.now() - fields.bilibiliTagsVerifiedAt >= 650 ? "bilibili-tags-ready" : "wait";
+        }
+        if (!missing.length) return "bilibili-tags-mismatch " + snapshot;
+        if (!input || !visible(input) || !enabled(input)) return "wait";
+        const pending = fields.bilibiliTag;
+        if (pending && missing.includes(pending.name)) {
+            return Date.now() - pending.at < 1800 ? "wait" : "bilibili-tags-review " + JSON.stringify(missing);
+        }
+        if (normalize(input.value)) return "bilibili-tags-review " + JSON.stringify(missing);
+        const name = missing[0];
+        const doc = input.ownerDocument;
+        const win = doc.defaultView;
+        input.focus();
+        if (doc.activeElement !== input) return "wait";
+        setBilibiliInput(input, name);
+        if (!input.isConnected || doc.activeElement !== input || input.value !== name) {
+            return "bilibili-tags-review " + JSON.stringify(missing);
+        }
+        fields.bilibiliTag = {name, at: Date.now()};
+        // A synthetic key event on the tag input invokes the editor without a native form submit.
+        for (const type of ["keydown", "keyup"]) {
+            if (doc.activeElement !== input || input.value !== name) break;
+            input.dispatchEvent(new win.KeyboardEvent(type, {key: "Enter", code: "Enter", keyCode: 13, bubbles: true, cancelable: true}));
+        }
+        return "wait";
+    }
 
     if (mode === "bilibili-category" || mode === "category-available") {
         if (draft.platform !== "bilibili" || !submitted) return "wait";
@@ -183,11 +344,15 @@
         if (!submitted || !videoTopics.length || !editor) return "wait";
         if (mode === "topics-available") return !isDouyin || douyinTopicButton() ? "available" : "unavailable";
         const fields = window[stateKey] ||= {token};
-        const flow = fields.topicFlow ||= {index: 0, missing: []};
         const attached = () => topicNodes(editor).map(topicName);
-        if (attached().some(name => !videoTopics.includes(name))) {
+        const current = attached();
+        if (current.some(name => !videoTopics.includes(name))) {
             throw Error("草稿含有本次清单之外的话题，请在 Safari 核对。");
         }
+        if (!fields.topicFlow && current.length === videoTopics.length &&
+            videoTopics.every(name => current.includes(name)) &&
+            editorTextWithoutTopics(editor) === normalize(draft.body)) return "topics-ready";
+        const flow = fields.topicFlow ||= {index: 0, missing: []};
         const bodyMatches = editorTextWithoutTopics(editor, flow.query) === normalize(draft.body) ||
             (flow.phase === "search" && editorTextWithoutTopics(editor, "#") === normalize(draft.body));
         if (!bodyMatches) {
@@ -427,8 +592,117 @@
     }
 
     // Cover uploads are restricted to a single verified image chooser in the owned draft.
+    if (overseas && ["open-composer", "advance-composer", "instagram-retry-intake"].includes(mode)) {
+        const fields = window[stateKey] ||= {token};
+        if (mode === "open-composer" && !submitted && !fileInput() && !one(spec.body)) {
+            overseas.openComposer(fields);
+        }
+        if (["advance-composer", "instagram-retry-intake"].includes(mode) && submitted && !one(spec.body)) {
+            if (!overseas.advance(fields) && draft.platform === "instagram" &&
+                (!fields.instagramDrop || mode === "instagram-retry-intake") && Date.now() - (fields.submittedAt || 0) >= 1500) {
+                const file = fields.instagramFile || fileInput()?.files[0];
+                if (file?.name === draft.fileName && file.size === draft.size) {
+                    fields.instagramDrop = overseas.dropInstagramVideo(file);
+                    if (fields.instagramDrop) fields.instagramDropAt = Date.now();
+                }
+            }
+        }
+        return "wait";
+    }
+
     if (mode.startsWith("cover-")) {
         if (!submitted || !draft.covers.length) return "wait";
+        if (overseas) {
+            const fields = window[stateKey] ||= {token};
+            const flow = fields.overseasCover ||= {};
+            const cover = draft.covers[0];
+            if (flow.confirmed) return "confirmed";
+            if (mode === "cover-available") {
+                return overseas.coverInput() || overseas.coverControl() ? "available" : "unavailable";
+            }
+            if (mode === "cover-begin") {
+                if (flow.applied) return "check 0";
+                const input = overseas.coverInput();
+                if (!input) {
+                    const control = overseas.coverControl();
+                    if (control && control !== flow.opened) {
+                        flow.opened = control;
+                        control.click();
+                    }
+                    return "wait";
+                }
+                if (input.files.length) throw Error("封面选择器已有文件，请在 Safari 核对。");
+                flow.input = input;
+                flow.before = overseas.coverPreview();
+                if (draft.platform === "tiktok") flow.originalCover = overseas.tiktokCoverImage();
+                flow.parts = [];
+                flow.size = 0;
+                return "transfer 0";
+            }
+            if (mode === "cover-chunk" || mode === "cover-upload") {
+                if (!flow.input?.isConnected || flow.input !== overseas.coverInput() || flow.input.files.length) {
+                    throw Error("封面上传控件已变化。");
+                }
+                if (mode === "cover-chunk") {
+                    const bytes = decode(chunk);
+                    flow.size += bytes.length;
+                    if (flow.size > cover.size) throw Error("封面文件大小与原文件不符。");
+                    flow.parts.push(new Blob([bytes]));
+                    return "received";
+                }
+                if (flow.size !== cover.size) throw Error("封面传输不完整。");
+                const data = new DataTransfer();
+                const file = new File(flow.parts, cover.fileName, {type: cover.mimeType});
+                data.items.add(file);
+                flow.input.files = data.files;
+                flow.applied = true;
+                if (["youtube", "instagram"].includes(draft.platform)) flow.coverFile = file;
+                delete flow.parts;
+                flow.input.dispatchEvent(new Event("change", {bubbles: true}));
+                return "submitted";
+            }
+            if (mode === "cover-check") {
+                if (draft.platform === "facebook" && flow.save && overseas.manualPost()) {
+                    flow.accepted = true;
+                    return "accepted";
+                }
+                if (draft.platform === "tiktok" && flow.save) {
+                    const savedCover = overseas.tiktokCoverImage();
+                    if (overseas.tiktokCoverDialog() || !savedCover || savedCover === flow.originalCover) return "wait";
+                    flow.accepted = true;
+                    return "accepted";
+                }
+                const preview = overseas.coverPreview();
+                if (!flow.applied || !preview || preview === flow.before) return "wait";
+                if (["youtube", "instagram"].includes(draft.platform)) {
+                    if (flow.previewUnderReview !== preview) {
+                        flow.previewUnderReview = preview;
+                        flow.previewMatches = false;
+                        overseas.coverMatches(flow.coverFile, preview).then(matches => {
+                            if (flow.previewUnderReview === preview) flow.previewMatches = matches;
+                        });
+                    }
+                    if (!flow.previewMatches) return "wait";
+                    delete flow.coverFile;
+                }
+                const save = overseas.coverConfirm();
+                if (save) {
+                    if (flow.save !== save) {
+                        flow.save = save;
+                        save.click();
+                    }
+                    return "wait";
+                }
+                if (["facebook", "tiktok"].includes(draft.platform)) return "wait";
+                flow.accepted = true;
+                return "accepted";
+            }
+            if (mode === "cover-finish" && flow.accepted) {
+                flow.confirmed = true;
+                return "confirmed";
+            }
+            return "wait";
+        }
         const coverKey = key + ".covers";
         const receipt = sessionStorage.getItem(coverKey);
         if (draft.platform !== "bilibili" && receipt === "confirmed") return "confirmed";
@@ -783,7 +1057,9 @@
         const input = fileInput();
         const editor = one(spec.body);
         if (draft.platform === "x" && !editor) return "wait";
-        if (!input || douyinPost) return "wait";
+        if (!input || douyinPost) {
+            return overseas && !editor ? "open-composer" : "wait";
+        }
         if (input.files.length || getText(editor) || getText(spec.title && one(spec.title)) ||
             (draft.platform === "x" && find(spec.media).some(node => node.childElementCount))) {
             throw Error("当前投稿页已有内容，请在 Safari 核对，Studio 已保留原内容。");
@@ -828,20 +1104,74 @@
             dropArea.dispatchEvent(new DragEvent("drop", {bubbles: true, cancelable: true, dataTransfer: data}));
             return "submitted";
         }
+        const reelDropTarget = overseas?.facebookDropTarget();
+        if (reelDropTarget) {
+            // The Facebook upload button can accept a synthetic change without loading the Reel preview.
+            // Its dedicated drop area delivers the same File to the preview and upload flow.
+            store("submitted");
+            window[stateKey] = {token, submittedAt: Date.now()};
+            for (const type of ["dragenter", "dragover", "drop"]) {
+                reelDropTarget.dispatchEvent(new DragEvent(type, {bubbles: true, cancelable: true, dataTransfer: data}));
+            }
+            return "submitted";
+        }
         state.input.files = data.files;
         store("submitted");
         const input = state.input;
         window[stateKey] = {token, submittedAt: Date.now()};
+        if (draft.platform === "instagram") window[stateKey].instagramFile = data.files[0];
         input.dispatchEvent(new input.ownerDocument.defaultView.Event("change", {bubbles: true}));
         return "submitted";
     }
 
     const verifyPassively = mode === "verify-passive";
-    if ((!verifyPassively && mode !== "verify") || !submitted) return "wait";
-    const title = spec.title && one(spec.title);
-    const editor = one(spec.body);
+    if ((!verifyPassively && mode !== "verify" && mode !== "copy-diagnostics") || !submitted) return "wait";
+    const title = spec.title && (draft.platform === "bilibili" && one('input[placeholder="请输入稿件标题"]') || one(spec.title));
+    const editor = draft.platform === "facebook"
+        ? overseas.facebookComposer(["reel settings"]) && one(spec.body + ', [contenteditable="true"][aria-label*="Reel description" i]')
+        : one(spec.body);
     const fields = window[stateKey] ||= {token};
+    const copyDiagnostics = () => {
+        const warnings = [];
+        const errors = /超出|超过|字数.*(?:上限|限制)|too long|character limit|maximum.*characters/i;
+        for (const [label, field] of [["标题", title], ["正文", editor]]) {
+            if (!field) continue;
+            const nodes = (field.getAttribute("aria-errormessage") || "").split(/\s+/)
+                .map(id => field.ownerDocument.getElementById(id)).filter(node => node && visible(node));
+            const message = nodes.map(node => normalize(node.innerText)).find(Boolean) || field.validationMessage;
+            if (message || field.getAttribute("aria-invalid") === "true") {
+                warnings.push(label + (message ? "「" + normalize(message).slice(0, 140) + "」" : "校验未通过"));
+            }
+        }
+        const limits = {douyin: [30, 1000], xiaohongshu: [20], bilibili: [80, 2000], youtube: [100, 5000]}[draft.platform] || [];
+        const counters = new Set();
+        for (const field of [title, editor]) {
+            for (let box = field?.parentElement, depth = 0; box && depth < 3; box = box.parentElement, depth++) {
+                for (const node of box.querySelectorAll("span,p,div")) {
+                    if (node.childElementCount || !visible(node)) continue;
+                    const match = node.textContent.trim().match(/^(\d+)\s*\/\s*(\d+)$/);
+                    if (!match || Number(match[1]) <= Number(match[2]) || !limits.includes(Number(match[2]))) continue;
+                    counters.add((Number(match[2]) === limits[0] ? "标题 " : "正文 ") + match[1] + "/" + match[2]);
+                }
+            }
+        }
+        warnings.push(...counters);
+        const alert = find('[role="alert"], [aria-live="assertive"]').filter(visible)
+            .map(node => normalize(node.innerText)).find(text => text.length <= 180 && errors.test(text));
+        if (alert) warnings.push(alert);
+        return [...new Set(warnings)].join(" · ");
+    };
+    if (mode === "copy-diagnostics") return copyDiagnostics();
     if (!editor || (spec.title && !title)) {
+        if (overseas && ["instagram", "facebook"].includes(draft.platform) &&
+            (find(spec.media).some(visible) || overseas.instagramIntake() || overseas.advanceControls())) {
+            if (draft.platform === "instagram" && fields.instagramDropAt &&
+                Date.now() - fields.instagramDropAt > 4000 &&
+                normalize(overseas.instagramIntake()?.innerText).toLowerCase() === "select from computer") {
+                return "instagram-intake-stalled";
+            }
+            return "advance-composer";
+        }
         if (draft.platform === "bilibili" && saved === "submitted" && find(".upload-area").some(visible)) {
             fields.submittedAt ||= Date.now();
             if (Date.now() - fields.submittedAt >= 20000) {
@@ -852,17 +1182,25 @@
         }
         return "wait";
     }
+    delete fields.instagramFile;
     const expectedTitle = normalize(draft.title);
     const expectedBody = normalize(draft.body);
     const fileStem = normalize(draft.fileName.replace(/\.[^.]+$/, ""));
     const presentTitle = getText(title);
     const readBody = () => editorTextWithoutTopics(editor, fields.topicFlow?.query);
     const presentBody = readBody();
+    const draftJS = draft.platform === "tiktok" && editor.matches(".public-DraftEditor-content");
+    const draftBlocks = () => [...editor.querySelectorAll('[data-block="true"]')];
+    const needsDraftSync = draftJS && presentBody === expectedBody &&
+        normalize(draftBlocks().map(block => block.textContent).join("\n")) !== expectedBody;
     const titleDifferent = Boolean(title && presentTitle !== expectedTitle);
-    const bodyDifferent = presentBody !== expectedBody;
-    const titleConflict = titleDifferent && Boolean(presentTitle) &&
-        presentTitle !== fileStem && presentTitle !== normalize(draft.fileName);
-    const bodyConflict = bodyDifferent && Boolean(presentBody);
+    const bodyDifferent = presentBody !== expectedBody || needsDraftSync;
+    const automaticTitle = [fileStem, normalize(draft.fileName)];
+    if (draft.platform === "youtube") automaticTitle.push(normalize(fileStem.replace(/[-_]+/g, " ")));
+    const titleConflict = titleDifferent && Boolean(presentTitle) && !automaticTitle.includes(presentTitle);
+    const autoCaption = draft.platform === "tiktok" && automaticTitle.some(prefix =>
+        presentBody === prefix || presentBody === prefix + expectedBody || presentBody === prefix + " " + expectedBody);
+    const bodyConflict = bodyDifferent && Boolean(presentBody) && !autoCaption && !needsDraftSync;
 
     const uploadInProgress = () => find('[role="progressbar"], progress').some(progressPending);
     const uploadIndicator = () => find('[class*="upload-progress"], [class*="uploading"]').some(visible);
@@ -883,6 +1221,7 @@
     }
     delete fields.review;
     if (titleConflict || bodyConflict) {
+        if ((fields.titleAt || fields.bodyAt) && copyDiagnostics()) return "review-length";
         throw Error("投稿页的标题或正文与 Markdown 不一致，请在 Safari 核对。");
     }
     if (saved === "ready" && (titleDifferent || bodyDifferent)) {
@@ -892,6 +1231,16 @@
     const writeField = (field, value) => {
         const win = field.ownerDocument.defaultView;
         if ("value" in field) {
+            if (draft.platform === "bilibili" && field === title) {
+                field.focus();
+                if (field.ownerDocument.activeElement !== field) return;
+                field.select();
+                if (!field.ownerDocument.execCommand("insertText", false, value) || field.value !== value) {
+                    setBilibiliInput(field, value);
+                }
+                field.blur();
+                return;
+            }
             const prototype = field.tagName === "TEXTAREA" ? win.HTMLTextAreaElement.prototype : win.HTMLInputElement.prototype;
             Object.getOwnPropertyDescriptor(prototype, "value").set.call(field, value);
             field.dispatchEvent(new win.Event("input", {bubbles: true}));
@@ -903,40 +1252,99 @@
         const selection = doc.getSelection();
         const range = doc.createRange();
         range.selectNodeContents(field);
-        range.collapse(false);
+        if (!overseas) range.collapse(false);
         selection.removeAllRanges();
         selection.addRange(range);
-        // Bilibili's paste handler can read the system pasteboard rather than this synthetic payload.
-        if (draft.platform === "bilibili") {
+        // Replace the selected range directly. TikTok's synthetic paste handler appends to its default caption.
+        if (overseas || draft.platform === "bilibili") {
             doc.execCommand("insertText", false, value);
             return;
         }
         const clipboard = new win.DataTransfer();
         clipboard.setData("text/plain", value);
         const handled = !field.dispatchEvent(new win.ClipboardEvent("paste", {bubbles: true, cancelable: true, clipboardData: clipboard}));
-        if (!handled && !getText(field)) doc.execCommand("insertText", false, value);
+        if (!handled && (overseas || !getText(field))) doc.execCommand("insertText", false, value);
     };
 
     const writeTitle = title && titleDifferent && (!fields.titleAt || Date.now() - fields.titleAt > 1800);
-    const writeBody = !presentBody && (!fields.bodyAt || Date.now() - fields.bodyAt > 1800);
+    const writeBody = (!presentBody || (autoCaption && bodyDifferent) || needsDraftSync) &&
+        (!fields.bodyAt || Date.now() - fields.bodyAt > 1800);
     if (verifyPassively && (writeTitle || writeBody)) return "needs-edit";
     if (writeTitle) {
+        if (draft.platform === "bilibili" && (fields.bilibiliTitleAttempts || 0) >= 2) {
+            throw Error("B 站未保留 Markdown 第一行标题，请在 Safari 核对标题。");
+        }
+        if (draft.platform === "bilibili") fields.bilibiliTitleAttempts = (fields.bilibiliTitleAttempts || 0) + 1;
         fields.titleAt = Date.now();
         writeField(title, draft.title);
     }
     if (writeBody) {
+        if (draftJS) {
+            editor.focus();
+            const doc = editor.ownerDocument;
+            const nodes = [...editor.querySelectorAll('[data-offset-key] [data-text="true"]')]
+                .map(node => node.firstChild).filter(node => node?.nodeType === 3);
+            const first = nodes[0];
+            const last = nodes.at(-1);
+            if (!first || !last) throw Error("TikTok 描述的编辑选区还未就绪，请在 Safari 核对配文。");
+            const selection = doc.getSelection();
+            if (fields.tikTokSelection !== editor || selection.anchorNode !== first || selection.focusNode !== last ||
+                selection.anchorOffset !== 0 || selection.focusOffset !== last.length) {
+                fields.tikTokSelection = editor;
+                const range = doc.createRange();
+                range.setStart(first, 0);
+                range.setEnd(last, last.length);
+                selection.removeAllRanges();
+                selection.addRange(range);
+                doc.dispatchEvent(new Event("selectionchange"));
+                editor.dispatchEvent(new MouseEvent("mouseup", {bubbles: true}));
+                return "wait";
+            }
+            fields.bodyAt = Date.now();
+            const clipboardData = new DataTransfer();
+            clipboardData.setData("text/plain", draft.body);
+            editor.dispatchEvent(new ClipboardEvent("paste", {bubbles: true, cancelable: true, clipboardData}));
+            return "wait";
+        }
         fields.bodyAt = Date.now();
         writeField(editor, draft.body);
     }
-    if (readBody() !== expectedBody || (title && getText(title) !== expectedTitle)) return "wait";
+    if (readBody() !== expectedBody || (title && getText(title) !== expectedTitle)) {
+        return copyDiagnostics() ? "review-length" : "wait";
+    }
 
-    if (uploadInProgress()) return draft.platform === "x" ? "wait" : "editable";
-    if (draft.platform === "x") {
+    if (draft.platform === "facebook" && !(overseas.facebookPreviewReady() && overseas.manualPost())) {
+        return "editable";
+    }
+    if (draft.platform === "tiktok" && !overseas.tiktokUploadReady()) return "editable";
+    if (youtube && !youtubeUploadComplete) return "editable";
+    if (overseas?.instagramReviewReady() || ["facebook", "tiktok"].includes(draft.platform)) {
+        store("ready");
+        return "ready";
+    }
+    if (uploadInProgress() && !youtubeUploadComplete) return draft.platform === "x" ? "wait" : "editable";
+    if (overseas) {
+        const uploaded = find(spec.media).some(visible) ||
+            (document.body?.innerText || "").includes(draft.fileName);
+        if ((!uploaded || uploadIndicator()) && !youtubeUploadComplete) return "editable";
+    } else if (draft.platform === "x") {
         const attached = find(spec.media).some(node => visible(node) &&
             node.querySelector('video, [data-testid="videoPlayer"], [data-testid="videoComponent"], [data-testid="removeMedia"]'));
         const submit = one('[data-testid="tweetButton"], [data-testid="tweetButtonInline"]');
         if (!attached || !submit) return "wait";
     } else if (draft.platform === "bilibili") {
+        const titleBox = title.closest(".title-input") || title.parentElement?.parentElement;
+        const readback = [...(titleBox?.querySelectorAll("span, p") || [])].map(node =>
+            node.textContent.trim().match(/^(\d+)\s*\/\s*80$/)).find(Boolean);
+        if (readback && Number(readback[1]) !== title.value.length) {
+            fields.bilibiliCounterMismatchAt ??= Date.now();
+            if (Date.now() - fields.bilibiliCounterMismatchAt > 3000) {
+                throw Error("B 站标题字数未跟随更新，请在 Safari 核对标题。");
+            }
+            return "editable";
+        }
+        delete fields.bilibiliCounterMismatchAt;
+        if (fields.titleAt && Date.now() - fields.titleAt < 900) return "editable";
         const completedUpload = find(".file-item").some(row =>
             [...row.querySelectorAll("[title]")].some(node =>
                 [fileStem, normalize(draft.fileName)].includes(normalize(node.title))) &&

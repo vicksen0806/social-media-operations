@@ -3,11 +3,6 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct DistributionView: View {
-    private enum Format: String, CaseIterable, Sendable {
-        case video = "视频"
-        case photos = "图文"
-    }
-
     private struct Destination: Hashable, Sendable {
         let platform: VideoDraftPlatform
         let account: SafariTarget
@@ -18,13 +13,12 @@ struct DistributionView: View {
         case photos(DistributionJob, DraftPlatform)
 
         func open(for account: SafariTarget, batch: VideoDraftBatch? = nil,
-                  progress: @escaping @MainActor @Sendable (String) -> Void) async throws -> String? {
+                  schedule: DistributionSchedule?, progress: @escaping @MainActor @Sendable (String) -> Void) async throws -> SafariDraftResult? {
             switch self {
             case .video(let draft, let token):
-                return try await draft.open(in: account, token: token, batch: batch, progress: progress).reviewMessage
+                return try await draft.open(in: account, token: token, batch: batch, schedule: schedule, progress: progress)
             case .photos(let job, let platform):
-                try await job.openAndUploadSafariDraft(to: account, platform: platform)
-                return nil
+                return try await job.openAndUploadSafariDraft(to: account, platform: platform, schedule: schedule)
             }
         }
     }
@@ -34,9 +28,26 @@ struct DistributionView: View {
     @AppStorage("distribution.xiaohongshu.profile") private var xhsAccount = SafariTarget.none
     @AppStorage("distribution.douyin.profile") private var douyinAccount = SafariTarget.none
     @AppStorage("distribution.bilibili.profile") private var biliAccount = SafariTarget.none
-    @State private var format = Format.video
+    @AppStorage("distribution.tiktok.profile") private var tikTokAccount = SafariTarget.none
+    @AppStorage("distribution.instagram.profile") private var instagramAccount = SafariTarget.none
+    @AppStorage("distribution.youtube.profile") private var youTubeAccount = SafariTarget.none
+    @AppStorage("distribution.facebook.profile") private var facebookAccount = SafariTarget.none
+    @State private var scheduleEnabled = true
+    @State private var schedulePreset = DistributionSchedulePreset.domestic
+    @State private var scheduledDate = Date.now.addingTimeInterval(3600)
+    @State private var switchingTimeZone = false
+    @State private var scheduleFailure: String?
+    @State private var scheduleChoice = false
+    @State private var scheduleChoiceMessage = ""
+
+    private func leadTime(for platforms: [VideoDraftPlatform]) -> TimeInterval {
+        platforms.map(\.minimumScheduleLead).max() ?? 0
+    }
+
+    private func plannedDate(for preset: DistributionSchedulePreset, after now: Date, platforms: [VideoDraftPlatform]) -> Date? {
+        preset.nextDate(after: now, leadTime: leadTime(for: platforms))
+    }
     @State private var materials = VideoMaterials()
-    @State private var pictures: [URL] = []
     @State private var copy = ""
     @State private var topicInputs: [VideoDraftPlatform: String] = [:]
     @FocusState private var focusedTopic: VideoDraftPlatform?
@@ -53,7 +64,7 @@ struct DistributionView: View {
 
     private var platforms: [VideoDraftPlatform] {
         let order: [VideoDraftPlatform] = [.douyin, .xiaohongshu, .bilibili, .x]
-        return order.filter { format == .video || $0 != .bilibili }
+        return order + VideoDraftPlatform.overseas
     }
 
     private func account(_ platform: VideoDraftPlatform) -> Binding<SafariTarget> {
@@ -62,6 +73,10 @@ struct DistributionView: View {
         case .xiaohongshu: $xhsAccount
         case .douyin: $douyinAccount
         case .bilibili: $biliAccount
+        case .tiktok: $tikTokAccount
+        case .instagram: $instagramAccount
+        case .youtube: $youTubeAccount
+        case .facebook: $facebookAccount
         }
     }
 
@@ -78,14 +93,34 @@ struct DistributionView: View {
 
     private var hasDistributionInput: Bool {
         materials.project != nil || materials.markdown != nil ||
-            (format == .video ? materials.video != nil || !materials.covers.isEmpty : !pictures.isEmpty) ||
+            materials.media != nil || !materials.covers.isEmpty ||
             topicInputs.values.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+
+    private var canClearInputs: Bool {
+        !scheduleEnabled || schedulePreset != .domestic || hasDistributionInput ||
+            !destinations.isEmpty || topicInputs.values.contains { !$0.isEmpty } ||
+            !messages.isEmpty || !choosingError.isEmpty || stopped
     }
 
     private var distributionBlocker: String? {
         if running { return "Studio 正在处理任务，请稍候。" }
+        if switchingTimeZone { return "请等待系统时区切换完成。" }
+        if !choosingError.isEmpty { return "请检查所选文件。" }
+        guard materials.media != nil else { return "请选择视频或图片。" }
         let selected = platforms.filter { account($0).wrappedValue != .none }
         guard !selected.isEmpty else { return "请选择至少一个平台的分发账号。" }
+        if scheduleEnabled {
+            if schedulePreset == .custom {
+                let schedule = DistributionSchedule(date: scheduledDate, timeZone: .autoupdatingCurrent)
+                let now = Date.now.timeIntervalSince1970
+                if schedule.timestamp <= now || schedule.timestamp < now + leadTime(for: selected) {
+                    return "请选择符合所选平台提前量的未来时间。"
+                }
+            } else if selected.contains(where: { $0.usesNewYorkSchedule != (schedulePreset == .overseas) }) {
+                return "国内、国外平台请按对应方案分开分发，或选自定义统一时间。"
+            }
+        }
         let invalidTopics = selected.filter { topicIssue(for: $0) != nil }
         if !invalidTopics.isEmpty {
             return "请修改" + invalidTopics.map(\.name).joined(separator: "、") + "的话题。"
@@ -102,42 +137,31 @@ struct DistributionView: View {
             VStack(alignment: .leading, spacing: 14) {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
-                        Picker("内容类型", selection: $format) {
-                            ForEach(Format.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                        }.labelsHidden().pickerStyle(.segmented).fixedSize()
-                        Spacer()
+                        Text("通用设置").font(.headline)
                         if let project = materials.project {
                             Text(project.lastPathComponent).foregroundStyle(.secondary).lineLimit(1).help(project.path)
                         }
+                        Spacer()
                         Button("选择项目", action: chooseProject)
+                        Button("清空", action: clearInputs)
+                            .disabled(!canClearInputs)
+                            .help("清空当前项目、文件和话题")
                     }
-                    if format == .video {
-                        sourceRow("视频", file: materials.video, action: chooseVideo) { materials.video = nil; resetResults() }
-                    } else {
-                        photoInputs
-                    }
+                    mediaInputs
                     sourceRow("配文", file: materials.markdown, action: chooseCopy) {
                         materials.markdown = nil
                         copy = ""
                         resetResults()
                     }
-                    if format == .video {
-                        ForEach(VideoCoverRatio.allCases, id: \.self) { ratio in
-                            sourceRow("封面 " + ratio.rawValue, file: materials.covers[ratio]) {
-                                chooseCover(ratio)
-                            } remove: {
-                                materials.covers[ratio] = nil
-                                resetResults()
-                            }
+                    ForEach(VideoCoverRatio.allCases, id: \.self) { ratio in
+                        sourceRow("封面 " + ratio.rawValue, file: materials.covers[ratio]) {
+                            chooseCover(ratio)
+                        } remove: {
+                            materials.covers[ratio] = nil
+                            resetResults()
                         }
                     }
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text("项目话题").fontWeight(.medium)
-                        HStack(alignment: .top, spacing: 12) {
-                            topicRow(.douyin, in: distributionSpace)
-                            topicRow(.xiaohongshu, in: distributionSpace)
-                        }
-                    }
+                    scheduleControls
                     if !choosingError.isEmpty {
                         Text(choosingError).font(.caption).foregroundStyle(.red).textSelection(.enabled)
                     }
@@ -145,17 +169,17 @@ struct DistributionView: View {
 
                 VStack(alignment: .leading, spacing: 9) {
                     HStack {
-                        Text("平台与账号").font(.headline)
+                        Text("平台设置").font(.headline)
                         Spacer()
-                        Text("Safari 草稿").font(.caption).foregroundStyle(.secondary)
+                        Text("Safari 填稿").font(.caption).foregroundStyle(.secondary)
                     }
                     ForEach(platforms, id: \.self, content: platformRow)
                     Divider()
-                    SystemTimeZoneControl()
+                    SystemTimeZoneControl(switching: $switchingTimeZone).disabled(running)
                     HStack {
-                        if hasDistributionInput || running {
-                            Text(blocker ?? "检查各平台草稿后，可在 Safari 发布。")
-                                .font(.caption).foregroundStyle(blocker == nil ? Color.secondary : .orange)
+                        if hasDistributionInput || running || scheduleFailure != nil {
+                            Text(scheduleFailure ?? blocker ?? "检查各平台草稿后，可在 Safari 发布。")
+                                .font(.caption).foregroundStyle(scheduleFailure == nil && blocker == nil ? Color.secondary : .orange)
                         }
                         Spacer()
                         if let task {
@@ -164,7 +188,7 @@ struct DistributionView: View {
                                 task.cancel()
                             }.disabled(stopping)
                         } else {
-                            Button("一键分发", action: distribute)
+                            Button("一键分发", action: requestDistribution)
                                 .buttonStyle(.borderedProminent)
                                 .disabled(blocker != nil)
                         }
@@ -186,8 +210,20 @@ struct DistributionView: View {
             }
         )
         .coordinateSpace(name: distributionSpace)
-        .onChange(of: format) { _ in resetResults() }
+        .confirmationDialog("接近预设发布时间", isPresented: $scheduleChoice, titleVisibility: .visible) {
+            Button("只填稿，手动发布") { distribute(useSchedule: false) }
+            Button("按下一个可发时刻设置定时") { distribute() }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text(scheduleChoiceMessage)
+        }
         .onChange(of: topicInputs) { _ in resetResults() }
+        .onChange(of: scheduleEnabled) { enabled in
+            if enabled && scheduledDate <= .now { scheduledDate = .now.addingTimeInterval(3600) }
+            resetResults()
+        }
+        .onChange(of: scheduledDate) { _ in resetResults() }
+        .onChange(of: schedulePreset) { _ in resetResults() }
         .sheet(isPresented: Binding(get: { preview != nil }, set: { if !$0 { preview = nil } })) {
             if let preview, let post = try? post(for: preview) {
                 VStack(alignment: .leading, spacing: 12) {
@@ -200,72 +236,132 @@ struct DistributionView: View {
         }
     }
 
-    private func topicRow(_ platform: VideoDraftPlatform, in space: String) -> some View {
-        let input = Binding(
-            get: { topicInputs[platform, default: ""] },
-            set: { topicInputs[platform] = $0 }
-        )
-        return VStack(alignment: .leading, spacing: 3) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(platform.name + "话题").font(.caption)
-                TextField("#话题1 #话题2", text: input, axis: .vertical)
-                    .textFieldStyle(.roundedBorder).lineLimit(1...3)
-                    .accessibilityLabel(platform.name + "话题")
-                    .focused($focusedTopic, equals: platform)
-                    .onExitCommand { focusedTopic = nil }
-                    .onGeometryChange(for: CGRect.self) { proxy in
-                        proxy.frame(in: .named(space))
-                    } action: { frame in
-                        topicFrames[platform] = frame
+    private var scheduleControls: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 10) {
+                Toggle("定时", isOn: $scheduleEnabled).toggleStyle(.checkbox)
+                if scheduleEnabled {
+                    Picker("定时方案", selection: $schedulePreset) {
+                        ForEach(DistributionSchedulePreset.allCases, id: \.self) { preset in
+                            Text(preset.rawValue).tag(preset)
+                        }
+                    }.labelsHidden().pickerStyle(.segmented).fixedSize().accessibilityLabel("定时方案")
+                    if schedulePreset == .custom {
+                        DatePicker("发布时间", selection: $scheduledDate, displayedComponents: [.date, .hourAndMinute])
+                            .labelsHidden().fixedSize()
+                            .environment(\.timeZone, .autoupdatingCurrent)
+                            .accessibilityLabel("发布时间")
                     }
+                }
             }
-            if let issue = topicIssue(for: platform) {
-                Text(issue).font(.caption).foregroundStyle(.red)
-            } else if platform == .douyin,
-                      let topics = try? PublicationTopics(input.wrappedValue), topics.names.count > 5 {
-                Text("抖音只添加前 5 个话题。").font(.caption).foregroundStyle(.secondary)
+            if scheduleEnabled {
+                if let zone = schedulePreset.zone {
+                    TimelineView(PeriodicTimelineSchedule(from: Date.now, by: 30)) { context in
+                        Text(schedulePreview(after: context.date, zone: zone))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                } else {
+                    Text("当前系统时区 · " + TimeZone.autoupdatingCurrent.identifier)
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
         }
     }
 
-    private var photoInputs: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("配图").font(.headline)
-                Spacer()
-                Button("添加图片") {
-                    let urls = pick(types: [.image], multiple: true)
-                    guard !urls.isEmpty else { return }
-                    pictures.append(contentsOf: urls)
+    private func schedulePreview(after now: Date, zone: DistributionTimeZone) -> String {
+        guard let date = plannedDate(for: schedulePreset, after: now, platforms: destinations.map(\.platform)) else {
+            return "没有可用的定时时间"
+        }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.timeZone = schedulePreset.localTimeZone
+        formatter.dateFormat = "M月d日 EEEE HH:mm"
+        return "最近可发 · " + formatter.string(from: date) + " · " + zone.title
+    }
+
+    private func topicField(_ platform: VideoDraftPlatform) -> some View {
+        let input = Binding(
+            get: { topicInputs[platform, default: ""] },
+            set: { topicInputs[platform] = $0 }
+        )
+        return HStack(alignment: .firstTextBaseline, spacing: 5) {
+            Text("话题").font(.caption)
+            TextField(platform == .bilibili ? "标签1、标签2" : "话题1、话题2", text: input, axis: .vertical)
+                .textFieldStyle(.roundedBorder)
+                .lineLimit(1...3)
+                .frame(minWidth: 58, maxWidth: .infinity)
+                .accessibilityLabel(platform.name + "话题")
+                .focused($focusedTopic, equals: platform)
+                .onExitCommand { focusedTopic = nil }
+                .onGeometryChange(for: CGRect.self) { proxy in
+                    proxy.frame(in: .named("StudioDistribution"))
+                } action: { frame in
+                    topicFrames[platform] = frame
+                }
+        }
+        .disabled(running)
+    }
+
+    private var mediaInputs: some View {
+        let pictures = materials.media?.images ?? []
+        return VStack(alignment: .leading, spacing: 6) {
+            if pictures.isEmpty {
+                sourceRow("视频/图片", file: materials.media?.video, action: chooseMedia) {
+                    materials.media = nil
                     resetResults()
                 }
-            }
-            ForEach(pictures.indices, id: \.self) { index in
+            } else {
                 HStack {
-                    ProjectThumbnail(url: pictures[index], width: 32, height: 32)
-                    Text(pictures[index].lastPathComponent).lineLimit(1)
+                    Text("视频/图片").fontWeight(.medium).frame(width: 90, alignment: .leading)
+                    Text("\(pictures.count) 张图片")
                     Spacer()
-                    Button { pictures.swapAt(index, index - 1); resetResults() } label: { Image(systemName: "arrow.up") }
-                        .disabled(index == 0).accessibilityLabel("上移")
-                    Button { pictures.swapAt(index, index + 1); resetResults() } label: { Image(systemName: "arrow.down") }
-                        .disabled(index + 1 == pictures.count).accessibilityLabel("下移")
-                    Button { pictures.remove(at: index); resetResults() } label: { Image(systemName: "minus.circle") }
-                        .accessibilityLabel("移除配图")
-                }.buttonStyle(.borderless)
+                    Button("更换", action: chooseMedia).accessibilityLabel("更换视频或图片")
+                }
+                ForEach(pictures.indices, id: \.self) { index in
+                    HStack {
+                        ProjectThumbnail(url: pictures[index], width: 32, height: 32)
+                        Text(pictures[index].lastPathComponent).lineLimit(1)
+                        Spacer()
+                        Button { movePicture(at: index, by: -1) } label: { Image(systemName: "arrow.up") }
+                            .disabled(index == 0).accessibilityLabel("上移")
+                        Button { movePicture(at: index, by: 1) } label: { Image(systemName: "arrow.down") }
+                            .disabled(index + 1 == pictures.count).accessibilityLabel("下移")
+                        Button { removePicture(at: index) } label: { Image(systemName: "minus.circle") }
+                            .accessibilityLabel("移除配图")
+                    }.buttonStyle(.borderless)
+                }
             }
         }
+    }
+
+    private func movePicture(at index: Int, by offset: Int) {
+        guard var pictures = materials.media?.images,
+              pictures.indices.contains(index), pictures.indices.contains(index + offset) else { return }
+        pictures.swapAt(index, index + offset)
+        materials.media = .images(pictures)
+        resetResults()
+    }
+
+    private func removePicture(at index: Int) {
+        guard var pictures = materials.media?.images, pictures.indices.contains(index) else { return }
+        pictures.remove(at: index)
+        materials.media = pictures.isEmpty ? nil : .images(pictures)
+        resetResults()
     }
 
     private func platformRow(_ platform: VideoDraftPlatform) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack {
                 Text(platform.name).fontWeight(.medium).frame(width: 65, alignment: .leading)
-                if format == .video {
-                    Text(platform.coverSlots.isEmpty ? "Safari 发帖使用视频默认缩略图" :
-                         "封面 " + platform.coverSlots.map(\.rawValue).joined(separator: "、"))
+                if materials.media?.images.isEmpty != false {
+                    let coverHint = platform.isOverseas ? "封面 9:16（可选）" : platform.coverSlots.isEmpty
+                        ? "视频默认缩略图" : "封面 " + platform.coverSlots.map(\.rawValue).joined(separator: "、")
+                    Text(coverHint)
                         .font(.caption).foregroundStyle(.secondary)
+                        .lineLimit(1).frame(width: 102, alignment: .leading)
+                        .help(coverHint)
                 }
-                Spacer()
+                topicField(platform)
                 if (try? post(for: platform)) != nil {
                     Button("查看配文") { preview = platform }.buttonStyle(.link)
                 }
@@ -276,8 +372,19 @@ struct DistributionView: View {
                 }.labelsHidden().frame(width: 145).disabled(running)
                     .accessibilityLabel(platform.name + "分发账号")
             }
+            if let issue = topicIssue(for: platform) {
+                Text(issue).font(.caption).foregroundStyle(.red)
+            } else if platform == .douyin,
+                      let topics = try? PublicationTopics(topicInputs[platform, default: ""]),
+                      topics.names.count > 5 {
+                Text("抖音只添加前 5 个话题。").font(.caption).foregroundStyle(.secondary)
+            }
             if account(platform).wrappedValue != .none, let issue = issue(for: platform) {
                 Text(issue).font(.caption).foregroundStyle(.secondary)
+            }
+            if materials.media?.video != nil, let post = try? post(for: platform),
+               let warning = platform.copyLengthWarning(title: post.title, body: post.body) {
+                Text("填稿前 · " + warning).font(.caption).foregroundStyle(.yellow)
             }
             ForEach(destinations.filter { $0.platform == platform }, id: \.self) { destination in
                 if let stage = stages[destination] {
@@ -287,7 +394,7 @@ struct DistributionView: View {
                     }.font(.caption)
                 } else if let message = messages[destination] {
                     Text(destination.account.displayName + " · " + message)
-                        .font(.caption).foregroundStyle(complete.contains(destination) ? Color.secondary : .orange)
+                        .font(.caption).foregroundStyle(complete.contains(destination) ? Color.secondary : .yellow)
                         .textSelection(.enabled)
                 }
             }
@@ -312,21 +419,32 @@ struct DistributionView: View {
     }
 
     private func post(for platform: VideoDraftPlatform) throws -> PublicationPacket.Post {
-        let post = try PublicationPacket.videoPost(copy, key: platform.rawValue, name: platform.name,
-                                                   allowSharedCopy: format == .video)
+        let post: PublicationPacket.Post
+        if materials.media?.images.isEmpty == false {
+            guard let channel = DraftPlatform(rawValue: platform.rawValue) else {
+                throw DistributionError.message("此平台目前仅支持视频填稿。")
+            }
+            post = try PublicationPacket.imagePost(copy, platform: channel)
+        } else {
+            post = try PublicationPacket.videoPost(copy, key: platform.rawValue, name: platform.name)
+        }
         guard let topics = try? PublicationTopics.routed(topicInputs, to: platform) else { return post }
+        if platform == .bilibili {
+            return .init(title: post.title, body: PublicationTopics.body(post.body, replacingTailWith: []))
+        }
         return .init(title: post.title, body: PublicationTopics.body(post.body, replacingTailWith: topics))
     }
 
     private func issue(for platform: VideoDraftPlatform) -> String? {
-        if format == .video {
-            guard materials.video != nil else { return "请指定成片。" }
+        switch materials.media {
+        case .video:
             let missing = platform.coverSlots.filter { materials.covers[$0] == nil }.map(\.rawValue)
             if !missing.isEmpty { return "缺少 " + missing.joined(separator: "、") + " 封面。" }
-        } else if platform != .x && pictures.isEmpty {
-            return "请添加图文配图。"
-        } else if platform == .x && pictures.count > 4 {
-            return "X 图文最多支持 4 张配图。"
+        case .images(let pictures):
+            guard DraftPlatform(rawValue: platform.rawValue) != nil else { return "此平台目前仅支持视频填稿。" }
+            if platform == .x && pictures.count > 4 { return "X 图文最多支持 4 张配图。" }
+        case nil:
+            return "请选择视频或图片。"
         }
         do { _ = try post(for: platform); return nil }
         catch { return error.localizedDescription }
@@ -349,26 +467,50 @@ struct DistributionView: View {
             let text = try selected.markdown.map { try String(contentsOf: $0, encoding: .utf8) } ?? ""
             if selected.project != materials.project { topicInputs.removeAll() }
             materials = selected
-            copy = text
-            pictures = []
-            resetResults()
+            applyCopy(text)
         } catch { choosingError = error.localizedDescription }
     }
 
-    private func chooseVideo() {
-        guard let url = pick(types: [.movie, .video]).first else { return }
-        materials.video = url
-        resetResults()
+    private func chooseMedia() {
+        let urls = pick(types: [.movie, .video, .image], multiple: true)
+        guard !urls.isEmpty else { return }
+        do {
+            let alreadyHadVideo = materials.media?.video != nil
+            materials.media = try DistributionMedia.selection(urls)
+            if !alreadyHadVideo, materials.media?.video != nil,
+               let preset = PublicationPacket.schedulePreset(for: copy) {
+                selectVideoAccounts(for: preset)
+            }
+            resetResults()
+        } catch {
+            choosingError = error.localizedDescription
+        }
     }
 
     private func chooseCopy() {
         let types = ["md", "markdown"].compactMap { UTType(filenameExtension: $0) }
         guard let url = pick(types: types).first else { return }
         do {
-            copy = try String(contentsOf: url, encoding: .utf8)
+            let text = try String(contentsOf: url, encoding: .utf8)
             materials.markdown = url
-            resetResults()
+            applyCopy(text)
         } catch { choosingError = error.localizedDescription }
+    }
+
+    private func applyCopy(_ text: String) {
+        copy = text
+        if let preset = PublicationPacket.schedulePreset(for: text) {
+            schedulePreset = preset
+            if materials.media?.video != nil { selectVideoAccounts(for: preset) }
+        }
+        resetResults()
+    }
+
+    private func selectVideoAccounts(for preset: DistributionSchedulePreset) {
+        let selected: [VideoDraftPlatform] = preset == .domestic ? [.douyin, .xiaohongshu, .bilibili] : VideoDraftPlatform.overseas
+        for platform in platforms {
+            account(platform).wrappedValue = selected.contains(platform) ? .first : .none
+        }
     }
 
     private func chooseCover(_ ratio: VideoCoverRatio) {
@@ -381,26 +523,56 @@ struct DistributionView: View {
         resetResults()
     }
 
+    private func clearInputs() {
+        focusedTopic = nil
+        preview = nil
+        scheduleEnabled = true
+        schedulePreset = .domestic
+        scheduledDate = .now.addingTimeInterval(3600)
+        materials = VideoMaterials()
+        copy = ""
+        topicInputs.removeAll()
+        for platform in platforms { account(platform).wrappedValue = .none }
+        resetResults()
+    }
+
     private func resetResults() {
         choosingError = ""
+        scheduleFailure = nil
         complete.removeAll()
         messages.removeAll()
         access = nil
         stopped = false
     }
 
-    private func distribute() {
-        let selected = destinations
+    private func requestDistribution() {
         guard distributionBlocker == nil else { return }
+        let now = Date.now
+        if scheduleEnabled, let slot = schedulePreset.nearbySlot(at: now), let zone = schedulePreset.zone {
+            let formatter = DateFormatter()
+            formatter.timeZone = schedulePreset.localTimeZone
+            formatter.dateFormat = "M月d日 HH:mm"
+            let next = plannedDate(for: schedulePreset, after: now, platforms: destinations.map(\.platform))
+            let nextText = next.map { formatter.string(from: $0) } ?? "待确认"
+            scheduleChoiceMessage = "预设时段为\(zone.title) \(formatter.string(from: slot))。按当前所选平台的要求，下一可发时刻为 \(nextText)。"
+            scheduleChoice = true
+            return
+        }
+        distribute()
+    }
+
+    private func distribute(useSchedule: Bool = true) {
+        let selected = destinations
+        guard distributionBlocker == nil, let media = materials.media else { return }
         focusedTopic = nil
         let pending = selected.filter { !complete.contains($0) }
         let queue = pending.isEmpty ? selected : pending
-        let format = format
-        let video = materials.video
         let markdown = materials.markdown
         let covers = materials.covers
-        let pictures = pictures
         let topicInputs = topicInputs
+        let preset = useSchedule && scheduleEnabled ? schedulePreset : nil
+        let customDate = scheduledDate
+        scheduleFailure = nil
         running = true
         stopped = false
         access = nil
@@ -412,27 +584,63 @@ struct DistributionView: View {
                 stopping = false
                 running = false
             }
+            let schedule: DistributionSchedule?
+            if let preset {
+                do {
+                    if let zone = preset.zone {
+                        for destination in queue { stages[destination] = "正在确认" + zone.title }
+                        try await SystemTimeZoneService.ensure(zone)
+                    }
+                    try Task.checkCancellation()
+                    let now = Date.now
+                    guard let date = preset == .custom ? customDate :
+                        plannedDate(for: preset, after: now, platforms: selected.map(\.platform)) else {
+                        throw DistributionError.message("未找到下一个可发布时段。")
+                    }
+                    let planned = DistributionSchedule(date: date, timeZone: preset.localTimeZone)
+                    guard planned.timestamp > now.timeIntervalSince1970,
+                          planned.timestamp >= now.timeIntervalSince1970 + leadTime(for: selected.map(\.platform)) else {
+                        throw DistributionError.message("该时间已进入平台要求的提前量，请重新检查定时。")
+                    }
+                    schedule = planned
+                } catch is CancellationError {
+                    return
+                } catch {
+                    scheduleFailure = error.localizedDescription
+                    return
+                }
+            } else {
+                schedule = nil
+            }
             @MainActor @Sendable func run(_ destinations: [Destination], batch: VideoDraftBatch? = nil) async {
                 var drafts: [VideoDraftPlatform: Draft] = [:]
                 for destination in destinations {
                     guard !Task.isCancelled else { break }
-                    stages[destination] = "正在准备草稿"
+                    stages[destination] = "正在准备素材"
                     defer { stages.removeValue(forKey: destination) }
                     complete.remove(destination)
                     let platform = destination.platform
                     do {
+                        var platformSchedule = schedule
+                        if let schedule {
+                            let now = Date.now.timeIntervalSince1970
+                            guard schedule.timestamp > now, schedule.timestamp >= now + platform.minimumScheduleLead else {
+                                throw DistributionError.message("此平台的定时提前量已不足，请重新选择时间。")
+                            }
+                            platformSchedule?.minimumLead = platform.minimumScheduleLead
+                        }
                         let draft: Draft
                         if let cached = drafts[platform] {
                             draft = cached
                         } else {
                             let routed = try PublicationTopics.routed(topicInputs, to: platform)
                             draft = try await Task.detached(priority: .userInitiated) {
-                                if format == .video, let video, let markdown {
+                                if let video = media.video, let markdown {
                                     let (prepared, token) = try VideoDraft.prepare(video: video, markdown: markdown, covers: covers, platform: platform, topics: routed)
                                     return Draft.video(prepared, token)
                                 }
-                                if format == .photos, let markdown, let channel = DraftPlatform(rawValue: platform.rawValue) {
-                                    let job = try PublicationPacket.prepare(images: pictures, markdown: markdown, platform: channel, topics: routed)
+                                if let markdown, let channel = DraftPlatform(rawValue: platform.rawValue) {
+                                    let job = try PublicationPacket.prepare(images: media.images, markdown: markdown, platform: channel, topics: routed)
                                     return Draft.photos(job, channel)
                                 }
                                 throw DistributionError.message("请检查视频与配文。")
@@ -440,14 +648,14 @@ struct DistributionView: View {
                             drafts[platform] = draft
                         }
                         try Task.checkCancellation()
-                        if let review = try await draft.open(for: destination.account, batch: batch, progress: { current in
+                        let result = try await draft.open(for: destination.account, batch: batch, schedule: platformSchedule) { current in
                             if stages[destination] != nil { stages[destination] = current }
-                        }) {
-                            messages[destination] = review
-                        } else {
-                            complete.insert(destination)
-                            messages[destination] = "草稿已准备"
                         }
+                        if result == nil || result == .ready || result == .scheduledFields {
+                            complete.insert(destination)
+                        }
+                        messages[destination] = result?.reviewMessage ??
+                            (platform.isOverseas ? "已填稿，请在 Safari 检查后发布" : "草稿已准备")
                     } catch is CancellationError {
                         break
                     } catch {
@@ -457,18 +665,31 @@ struct DistributionView: View {
                 }
             }
 
-            let platforms: [VideoDraftPlatform] = [.douyin, .xiaohongshu, .bilibili]
             let lanes = platforms.map { platform in queue.filter { $0.platform == platform } }.filter { !$0.isEmpty }
-            if format == .video, lanes.count > 1 {
+            if media.video != nil, lanes.count > 1 {
                 do {
                     try await DistributionJob.authorizeSafari()
                     let batch = try VideoDraftBatch()
+                    // Facebook's Safari renderer can stall during concurrent overseas uploads.
+                    let hasOtherOverseasVideo = lanes.contains { lane in
+                        lane.contains { $0.platform.isOverseas && $0.platform != .facebook }
+                    }
+                    let facebookLane = hasOtherOverseasVideo ? lanes.first { $0.first?.platform == .facebook } : nil
+                    let concurrentLanes = facebookLane == nil ? lanes : lanes.filter { $0.first?.platform != .facebook }
+                    if let facebookLane {
+                        for destination in facebookLane { stages[destination] = "等其他海外投稿就绪后接力" }
+                    }
+                    let concurrentPlatformLimit = 4
                     await withTaskGroup(of: Void.self) { group in
-                        for lane in lanes {
+                        for lane in concurrentLanes.prefix(concurrentPlatformLimit) {
+                            group.addTask { await run(lane, batch: batch) }
+                        }
+                        for lane in concurrentLanes.dropFirst(concurrentPlatformLimit) {
+                            guard await group.next() != nil, !Task.isCancelled else { break }
                             group.addTask { await run(lane, batch: batch) }
                         }
                     }
-                    await run(queue.filter { !platforms.contains($0.platform) })
+                    if let facebookLane, !Task.isCancelled { await run(facebookLane, batch: batch) }
                 } catch {
                     for destination in lanes.joined() { messages[destination] = error.localizedDescription }
                     if let permission = error as? SafariAccess { access = permission }

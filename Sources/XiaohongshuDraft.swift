@@ -174,37 +174,50 @@ extension DistributionJob {
         }.value
     }
 
-    func openAndUploadSafariDraft(to target: SafariTarget, platform: DraftPlatform = .xiaohongshu) async throws {
+    func openAndUploadSafariDraft(to target: SafariTarget, platform: DraftPlatform = .xiaohongshu,
+                                  schedule: DistributionSchedule? = nil) async throws -> SafariDraftResult? {
         let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("safari-draft-\(UUID())", isDirectory: true)
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: scratch) }
-        try await prepareSafariDraft(in: scratch, target: target, platform: platform, skipCompleted: false)
+        return try await prepareSafariDraft(in: scratch, target: target, platform: platform,
+                                            skipCompleted: false, schedule: schedule)
     }
 
-    func prepareSafariDraft(in scratch: URL, target: SafariTarget, platform: DraftPlatform = .xiaohongshu, skipCompleted: Bool = true) async throws {
+    @discardableResult
+    func prepareSafariDraft(in scratch: URL, target: SafariTarget, platform: DraftPlatform = .xiaohongshu,
+                           skipCompleted: Bool = true, schedule: DistributionSchedule? = nil) async throws -> SafariDraftResult? {
         let profiles = target.profiles
-        guard !profiles.isEmpty else { return }
+        guard !profiles.isEmpty else { return nil }
         let payload = try safariDraft(platform)
         let token = draftID(payload)
         let pending = profiles.filter { !skipCompleted || !matchesReceipt(token, for: $0, platform: platform) }
-        if pending.isEmpty { return }
+        if pending.isEmpty { return nil }
         guard let driver = Bundle.main.url(forResource: platform.driver, withExtension: "js"),
               let editor = Bundle.main.url(forResource: platform.editor, withExtension: "js") else {
             throw DistributionError.message("缺少 Safari 填稿组件，请重新安装完整的 Studio 应用。")
         }
         try await Self.authorizeSafari()
         let material = scratch.appendingPathComponent("safari.json")
-        try Data(payload.utf8).write(to: material, options: .atomic)
+        var data = Data(payload.utf8)
+        if let schedule {
+            guard var fields = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                throw DistributionError.message("图文填稿资料格式无效。")
+            }
+            fields["schedule"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(schedule))
+            data = try JSONSerialization.data(withJSONObject: fields)
+        }
+        try data.write(to: material, options: .atomic)
+        var result: SafariDraftResult?
         var finished = profiles.filter { !pending.contains($0) }.map(\.rawValue)
         var failures: [String] = []
         for profile in pending {
             do {
                 do {
-                    try await Self.fillSafari(profile: profile, driver: driver, editor: editor, material: material, token: token)
+                    result = try await Self.fillSafari(profile: profile, driver: driver, editor: editor, material: material, token: token)
                 } catch is SafariProfileWindowMissing {
                     try await SafariProfileWindow.open(profile)
                     do {
-                        try await Self.fillSafari(profile: profile, driver: driver, editor: editor, material: material, token: token, opened: true)
+                        result = try await Self.fillSafari(profile: profile, driver: driver, editor: editor, material: material, token: token, opened: true)
                     } catch is SafariProfileWindowMissing {
                         throw DistributionError.message("Safari 已收到开窗请求，但尚未确认 " + profile.rawValue + " 的窗口，请检查后重试")
                     }
@@ -222,6 +235,7 @@ extension DistributionJob {
             let ready = finished.isEmpty ? "" : "已就绪：" + finished.joined(separator: "、") + "。\n"
             throw DistributionError.message(ready + failures.joined(separator: "\n"))
         }
+        return result
     }
 
     @discardableResult
@@ -274,7 +288,7 @@ extension DistributionJob {
             }
             if task.terminationStatus == 0, message == "PROFILE_WINDOW_MISSING" { throw SafariProfileWindowMissing() }
             guard task.terminationStatus == 0, let result = SafariDraftResult(rawValue: message),
-                  result == .ready || stopFile != nil else {
+                  result == .ready || result.isScheduleResult || stopFile != nil else {
                 let hint: String
                 if message.contains("-1743") || message.localizedCaseInsensitiveContains("not authorized") {
                     throw SafariAccess.automation
@@ -294,6 +308,19 @@ extension DistributionJob {
 
 enum SafariDraftResult: String, Sendable {
     case ready = "READY"
+    case scheduledFields = "SCHEDULE_FIELDS"
+    case scheduleReview = "SCHEDULE_REVIEW"
+    case scheduleTimeZone = "SCHEDULE_TIME_ZONE"
+    case scheduledReviewCover = "SCHEDULED_REVIEW_COVER"
+    case coverAndScheduleReview = "COVER_AND_SCHEDULE_REVIEW"
+    case copyAndScheduleReview = "COPY_AND_SCHEDULE_REVIEW"
+    case manualPost = "MANUAL_POST"
+    case coverAndManualPost = "COVER_AND_MANUAL_POST"
+
+    var isScheduleResult: Bool {
+        self == .scheduledFields || self == .scheduleReview || self == .scheduleTimeZone || self == .scheduledReviewCover
+    }
+    case reviewCover = "REVIEW_COVER"
     case reviewTitle = "REVIEW_TITLE"
     case reviewBody = "REVIEW_BODY"
     case reviewBoth = "REVIEW_BOTH"
@@ -301,6 +328,15 @@ enum SafariDraftResult: String, Sendable {
     var reviewMessage: String? {
         switch self {
         case .ready: nil
+        case .scheduledFields: "已填入平台定时，请在 Safari 核对并点击最终确认。"
+        case .scheduleReview: "素材已填稿，平台定时未确认。请先在 Safari 检查日期和时间。"
+        case .scheduleTimeZone: "素材已填稿，平台时区与工具或浏览器不一致。请在 Safari 检查定时。"
+        case .scheduledReviewCover: "视频、配文和定时已确认，自定义封面未获平台确认。"
+        case .coverAndScheduleReview: "素材已填稿，请在 Safari 核对封面、日期和时间。"
+        case .copyAndScheduleReview: "素材已带入，请在 Safari 核对文案、日期和时间。"
+        case .manualPost: "成片和配文已准备好，可在 Safari 手动确认。未设置定时。"
+        case .coverAndManualPost: "成片和配文已准备好，未设置定时。请在 Safari 核对封面后手动确认。"
+        case .reviewCover: "视频和配文已带入，自定义封面未确认。请在 Safari 核对封面后再发布。"
         case .reviewTitle: "视频已上传，请在 Safari 核对标题。"
         case .reviewBody: "视频已上传，请在 Safari 核对正文。"
         case .reviewBoth: "视频已上传，请在 Safari 核对标题和正文。"

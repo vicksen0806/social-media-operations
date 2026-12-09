@@ -83,8 +83,21 @@ function prepare([payloadPath,editorPath,token,profile]) {
     } else if(status!=="pending"&&status!=="ready") throw Error("请核对当前 X 草稿。");
     const end=Date.now()+90000;
     while(Date.now()<end) {
-        if(step("verify")==="ready")return "READY";
+        if(step("verify")==="ready")return fillSchedule(payload.schedule);
         delay(0.25);
     }
     throw Error("X 尚未确认图片或正文，请检查网络、字数与当前草稿。");
+    function fillSchedule(schedule) {
+        if (!schedule) return evaluate("return Boolean(window.__studioNativeSchedule);") ? "SCHEDULE_REVIEW" : "READY";
+        const source = read(editorPath.replace(/[^/]+$/, "native-schedule.js"));
+        const request = JSON.stringify(schedule);
+        const until = Date.now() + 24000;
+        while (Date.now() < until) {
+            const result = evaluate("return (" + source + ")('x'," + request + ");");
+            if (typeof result === "string" && result.startsWith("SCHEDULE_")) return result;
+            delay(0.35);
+        }
+        return "SCHEDULE_REVIEW";
+    }
+
 }
