@@ -1136,7 +1136,7 @@
         ? overseas.facebookCaptionPlan(draft.body) : null;
     const comparableBody = facebook ? overseas.comparableFacebookCaption : normalize;
     if (mode === "facebook-topics") {
-        if (!facebook || saved !== "ready" || !editor) return "wait";
+        if (!facebook || !editor) return "wait";
         if (!facebookCaption) return "facebook-topics-review " + JSON.stringify(draft.topics.map(name => "#" + name));
         return overseas.facebookTopics(editor, facebookCaption, fields.facebookTopicFlow ||= {}, getText(editor));
     }
@@ -1193,7 +1193,7 @@
     }
     delete fields.instagramFile;
     const expectedTitle = normalize(draft.title);
-    const bodyToWrite = facebookCaption?.lead ?? draft.body;
+    const bodyToWrite = facebookCaption?.initial ?? draft.body;
     const expectedBody = comparableBody(bodyToWrite);
     const matchesBody = text => text === expectedBody || Boolean(facebookCaption && fields.facebookTopicFlow &&
         (text === comparableBody(draft.body) ||
@@ -1327,7 +1327,11 @@
         return copyDiagnostics() ? "review-length" : "wait";
     }
 
-    if (draft.platform === "facebook" && !(overseas.facebookPreviewReady() && overseas.manualPost())) {
+    if (facebookCaption && !fields.facebookTopicFlow) {
+        fields.facebookTopicFlow = {};
+        return "facebook-topics-editable";
+    }
+    if (facebook && !(overseas.facebookPreviewReady() && overseas.manualPost())) {
         return "editable";
     }
     if (draft.platform === "tiktok" && !overseas.tiktokUploadReady()) return "editable";

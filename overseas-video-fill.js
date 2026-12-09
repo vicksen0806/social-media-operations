@@ -170,7 +170,7 @@
             offset = end;
             return step;
         });
-        return {lead, steps, tail: body.slice(offset), body};
+        return {lead, initial: steps[0]?.expected ?? lead, steps, tail: body.slice(offset), body};
     }
 
     const facebookTopicNode = 'span[data-lexical-text="true"][spellcheck="false"], a[href*="/hashtag/"]';
@@ -213,6 +213,10 @@
             return "wait";
         }
         if (!flow.pending) {
+            if (index === 0 && actual === compare(plan.initial)) {
+                flow.pending = {deadline: Date.now() + 5000};
+                return "wait";
+            }
             if (actual !== compare(previous)) return "facebook-topics-copy-changed";
             // Query the native picker with one lowercase tag at the end of the caption.
             // A selection can use the platform's canonical capitalization.

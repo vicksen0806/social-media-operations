@@ -355,6 +355,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
         const deadline = Date.now() + 900000;
         let overseasCoverTried = false;
         let instagramFocused = false;
+        let facebookTopicWarning = null;
         const earlyTasks = draft.platform === "x" || overseas ? [] : [
             ...(draft.topics?.length && draft.platform !== "bilibili" ? [["topics-available", addTopics]] : []),
             ...(draft.platform === "bilibili" ? [["category-available", setBilibiliCategory]] : []),
@@ -401,13 +402,21 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                 showStage("填写标题和正文");
                 return poll("verify");
             });
+            if (result === "facebook-topics-editable") {
+                try { addFacebookTopics(); }
+                catch (error) {
+                    checkStop();
+                    facebookTopicWarning = error.message;
+                }
+                continue;
+            }
             const douyinReview = draft.platform === "douyin" &&
                 ["review-title", "review-body", "review-both"].includes(result);
             if (result === "ready" || douyinReview || result === "review-length") {
                 canClose = false;
                 const finished = withEditor(() => {
-                    let topicWarning = null;
-                    if (facebook && draft.topics?.length && result === "ready") {
+                    let topicWarning = facebookTopicWarning;
+                    if (facebook && draft.topics?.length && result === "ready" && !topicWarning) {
                         try { addFacebookTopics(); }
                         catch (error) {
                             checkStop();
