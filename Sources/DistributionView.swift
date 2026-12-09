@@ -479,7 +479,7 @@ struct DistributionView: View {
             materials.media = try DistributionMedia.selection(urls)
             if !alreadyHadVideo, materials.media?.video != nil,
                let preset = PublicationPacket.schedulePreset(for: copy) {
-                selectVideoAccounts(for: preset)
+                applyVideoDefaults(for: preset)
             }
             resetResults()
         } catch {
@@ -501,12 +501,13 @@ struct DistributionView: View {
         copy = text
         if let preset = PublicationPacket.schedulePreset(for: text) {
             schedulePreset = preset
-            if materials.media?.video != nil { selectVideoAccounts(for: preset) }
+            if materials.media?.video != nil { applyVideoDefaults(for: preset) }
         }
         resetResults()
     }
 
-    private func selectVideoAccounts(for preset: DistributionSchedulePreset) {
+    private func applyVideoDefaults(for preset: DistributionSchedulePreset) {
+        scheduleEnabled = preset != .overseas
         let selected: [VideoDraftPlatform] = preset == .domestic ? [.douyin, .xiaohongshu, .bilibili] : VideoDraftPlatform.overseas
         for platform in platforms {
             account(platform).wrappedValue = selected.contains(platform) ? .first : .none
