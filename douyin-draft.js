@@ -128,6 +128,7 @@ function prepare([payloadPath, editorPath, token, profile]) {
     }
     wait(()=> (tab.url()||"").split(/[?#]/)[0]===post,100,"抖音还未进入图文编辑页，请检查图片上传状态。");
     const script=readFile(editorPath).trim();
+    const matcher = readFile(editorPath.replace(/[^/]+$/, "topic-matching.js"));
     const text=JSON.stringify({title:payload.title,body:payload.body,count:payload.images?.length ?? 2});
     // The upload form and editor share a document during the site's SPA transition.
     // Only this document may resume an interrupted fill. A manually opened tab is read-only.
@@ -135,7 +136,7 @@ function prepare([payloadPath, editorPath, token, profile]) {
     let wrote=false;
     wait(()=>{
         const ready=evaluate("try { if(location.pathname!='/creator-micro/content/post/image'||sessionStorage.getItem(marker)!==token) throw Error('抖音编辑页已切换');"+
-            "const draft="+text+";const canFill="+(canResume && !wrote)+";return ("+script+"\n) } catch(e) {return 'ERROR '+e.message}");
+            "const draft="+text+";const canFill="+(canResume && !wrote)+";" + matcher + "\nreturn ("+script+"\n) } catch(e) {return 'ERROR '+e.message}");
         if(typeof ready==="string" && ready.startsWith("ERROR ")) throw Error(ready.slice(6));
         if(ready==="CHECK") wrote=true;
         if(ready==="READY") {
@@ -144,7 +145,8 @@ function prepare([payloadPath, editorPath, token, profile]) {
         }
         return false;
     },45,"图片或文案尚未完整核对，请在抖音编辑页检查。");
-    return fillSchedule(payload.schedule);
+    const notes = JSON.parse(evaluate("return JSON.stringify(window.__cwDyTopicReceipt?.notes || []);"));
+    return [fillSchedule(payload.schedule), ...notes].join("\n");
     function fillSchedule(schedule) {
         if (!schedule) return evaluate("return Boolean(window.__studioNativeSchedule);") ? "SCHEDULE_REVIEW" : "READY";
         const source = readFile(editorPath.replace(/[^/]+$/, "native-schedule.js"));

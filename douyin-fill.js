@@ -13,7 +13,7 @@
     const match = draft.body.match(/(?:^|\s)((?:#[^#\s]+\s*)+)$/u);
     const tags = match ? match[1].trim().split(/\s+/) : [];
     const prefix = match ? draft.body.slice(0,match.index).trimEnd() : draft.body;
-    const expected = n => normalize([prefix,...tags.slice(0,n)].join(" "));
+    const expected = n => normalize([prefix, ...tags.slice(0, n).map((tag, i) => state?.choices[i] || tag)].join(" "));
     const native = tag => [...editor.querySelectorAll('[data-mention="#"]')].some(item => normalize(item.textContent)===tag);
     const paste = text => {
         const clipboard = new DataTransfer();
@@ -34,7 +34,9 @@
     let state = window.__cwDyTopicState;
     if (state && state.token!==token) throw Error("草稿已切换，请在网页核对。");
     if (!state) {
-        if (title.value===draft.title && body()===expected(tags.length)) return "READY";
+        const previous = window.__cwDyTopicReceipt;
+        if (title.value===draft.title && (body()===expected(tags.length) ||
+                (previous?.token === token && body() === previous.body))) return "READY";
         if (!canFill || (title.value && title.value!==draft.title) || body()) {
             throw Error("当前抖音草稿已有其他编辑，请在页面核对。");
         }
@@ -43,7 +45,7 @@
             title.dispatchEvent(new Event("input",{bubbles:true}));
             title.dispatchEvent(new Event("change",{bubbles:true}));
         }
-        state = window.__cwDyTopicState = {token,index:0,phase:"body",at:Date.now()};
+        state = window.__cwDyTopicState = {token,index:0,phase:"body",at:Date.now(),choices:[],notes:[]};
         if (prefix) {
             focusEnd();
             paste(prefix+(tags.length?"\n\n":""));
@@ -57,6 +59,7 @@
     if (state.phase==="body") {
         if (body()!==expected(state.index)) return "WAIT";
         if (!tag) {
+            window.__cwDyTopicReceipt = {token, body: body(), notes: state.notes};
             delete window.__cwDyTopicState;
             return "READY";
         }
@@ -77,20 +80,34 @@
         advance("search");
     } else if (state.phase==="search") {
         if (body()!==expected(state.index+1)) return "WAIT";
-        const exact = [...document.querySelectorAll('[class*="tag-hash-view-name"]')].find(e=>visible(e)&&e.textContent.trim()===tag.slice(1));
-        if (exact) {
-            exact.click();
+        const candidates = [...document.querySelectorAll('[class*="tag-hash-view-name"]')].filter(visible).map(label => {
+            const node = label.parentElement?.parentElement || label;
+            return {node, name: topicMatching.name(label.textContent), metrics: node.innerText};
+        });
+        const reserved = state.choices.filter(Boolean).concat(tags.filter(name => name !== tag));
+        const selected = topicMatching.choose(tag, candidates, {reserved});
+        if (selected && topicMatching.ready(state, candidates, Date.now() - state.at) &&
+            (selected.tier === 0 || waited(1400))) {
+            state.selected = selected;
+            state.choices[state.index] = "#" + selected.name;
+            selected.node.click();
             advance("selected");
-        } else if (waited(2400)) {
-            // Keep the requested text when the platform offers no same-name result.
+        } else if (waited(3000)) {
+            // Keep the requested text when the platform offers no related result.
             focusEnd();
             document.execCommand("insertText",false," ");
             state.index++;
             advance("body");
         }
-    } else if (state.phase==="selected" && native(tag) && body()===expected(state.index+1)) {
-        state.index++;
-        advance("body");
+    } else if (state.phase==="selected") {
+        if (native(state.choices[state.index]) && body()===expected(state.index+1)) {
+            const note = topicMatching.receipt(topicMatching.name(tag), state.selected);
+            if (note) state.notes.push(note);
+            state.index++;
+            advance("body");
+        } else if (waited(5000)) {
+            throw Error("未确认话题 " + tag + "，请在 Safari 核对。");
+        }
     }
     return "CHECK";
 })()

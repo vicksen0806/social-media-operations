@@ -35,7 +35,9 @@ if [[ ! "$signing_sha1" =~ ^[0-9A-Fa-f]{40}$ ]]; then
   exit 2
 fi
 app_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")
-helper_id="$app_id.timezone.v2"
+# A new signing identity needs a fresh service label. An identity reused on later
+# builds retains its label and existing macOS approval.
+helper_id="$app_id.timezone.v3.$(printf '%s' "${signing_sha1:0:12}" | tr '[:upper:]' '[:lower:]')"
 client_requirement="identifier \"$app_id\" and certificate leaf = H\"$signing_sha1\""
 helper_requirement="identifier \"$helper_id\" and certificate leaf = H\"$signing_sha1\""
 helper="$app/Contents/MacOS/TimeZoneHelper"

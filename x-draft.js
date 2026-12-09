@@ -70,8 +70,10 @@ function prepare([payloadPath,editorPath,token,profile]) {
     const images=payload.images || [payload.display];
     const encoded=JSON.stringify(images);
     const script=read(editorPath);
+    const matcher=read(editorPath.replace(/[^/]+$/, "topic-matching.js"));
+    const captions=read(editorPath.replace(/[^/]+$/, "caption-topics.js"));
     function step(mode) {
-        return evaluate("const draft="+JSON.stringify({body:payload.body,count:images.length})+",mode="+JSON.stringify(mode)+";return ("+script+"\n);");
+        return evaluate("const draft="+JSON.stringify({body:payload.body,count:images.length})+",mode="+JSON.stringify(mode)+";" + matcher + "\n" + captions + "\nreturn ("+script+"\n);");
     }
     const status=step("inspect");
     if(status==="empty") {
@@ -83,7 +85,10 @@ function prepare([payloadPath,editorPath,token,profile]) {
     } else if(status!=="pending"&&status!=="ready") throw Error("请核对当前 X 草稿。");
     const end=Date.now()+90000;
     while(Date.now()<end) {
-        if(step("verify")==="ready")return fillSchedule(payload.schedule);
+        if (step("verify") === "ready") {
+            const notes = JSON.parse(evaluate("return JSON.stringify(window.__cwXTopics?.notes || []);"));
+            return [fillSchedule(payload.schedule), ...notes].join("\n");
+        }
         delay(0.25);
     }
     throw Error("X 尚未确认图片或正文，请检查网络、字数与当前草稿。");

@@ -36,7 +36,6 @@ struct PublicationTopics: Sendable {
     }
 
     static func names(from input: String, for platform: VideoDraftPlatform) throws -> [String] {
-        if platform == .x { return try PublicationTopics(input).names }
         let separated = input
             .replacingOccurrences(of: #"[#＃]\h+(?=[\p{L}\p{M}\p{N}_])"#, with: "#", options: .regularExpression)
             .replacingOccurrences(of: #"(?<=[\p{L}\p{M}\p{N}_])[#＃](?=[\p{L}\p{M}\p{N}_])"#,

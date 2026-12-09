@@ -220,7 +220,7 @@ struct DistributionView: View {
         }
         .onChange(of: topicInputs) { _ in if !running { resetResults() } }
         .onChange(of: focusedTopic) { current in
-            for platform in platforms where platform != current && platform != .x {
+            for platform in platforms where platform != current {
                 guard let input = topicInputs[platform],
                       let normalized = try? PublicationTopics.normalizedInput(input, for: platform),
                       input != normalized else { continue }
@@ -659,11 +659,14 @@ struct DistributionView: View {
                                                           schedule: platformSchedule) { current in
                             if stages[destination] != nil { stages[destination] = current }
                         }
-                        if result == nil || result == .ready || result == .scheduledFields {
+                        if result == nil || result?.status == .ready || result?.status == .scheduledFields {
                             complete.insert(destination)
                         }
-                        messages[destination] = result?.reviewMessage ??
+                        let statusMessage = result?.status.reviewMessage ??
                             (platform.isOverseas ? "已填稿，请在 Safari 检查后发布" : "草稿已准备")
+                        let substitutions = result?.topicNotes ?? []
+                        messages[destination] = ([statusMessage] + (substitutions.isEmpty ? [] :
+                            ["已匹配话题 · " + substitutions.joined(separator: "、")])).joined(separator: " · ")
                     } catch is CancellationError {
                         break
                     } catch {

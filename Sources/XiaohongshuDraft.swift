@@ -280,16 +280,18 @@ extension DistributionJob {
             defer { try? reader.close() }
             let message = String(decoding: try reader.read(upToCount: 2048) ?? Data(), as: UTF8.self)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
+            let lines = message.split(separator: "\n", omittingEmptySubsequences: false)
+            let statusCode = lines.first.map(String.init) ?? ""
             if message == "STOPPED" { throw CancellationError() }
-            if let stopFile, FileManager.default.fileExists(atPath: stopFile.path), message != "READY" {
+            if let stopFile, FileManager.default.fileExists(atPath: stopFile.path), statusCode != "READY" {
                 throw DistributionError.message("Studio 已停止。Safari 未确认上传已取消，请检查该投稿页。")
             }
             if viewOnly && task.terminationStatus == 0 && ["DRAFT_MISSING", "PROFILE_WINDOW_MISSING"].contains(message) {
                 throw SafariDraftUnavailable()
             }
             if task.terminationStatus == 0, message == "PROFILE_WINDOW_MISSING" { throw SafariProfileWindowMissing() }
-            guard task.terminationStatus == 0, let result = SafariDraftResult(rawValue: message),
-                  result == .ready || result.isScheduleResult || stopFile != nil else {
+            guard task.terminationStatus == 0, let status = SafariDraftStatus(rawValue: statusCode),
+                  status == .ready || status.isScheduleResult || stopFile != nil else {
                 let hint: String
                 if message.contains("-1743") || message.localizedCaseInsensitiveContains("not authorized") {
                     throw SafariAccess.automation
@@ -302,12 +304,17 @@ extension DistributionJob {
                 }
                 throw DistributionError.message(hint)
             }
-            return result
+            return SafariDraftResult(status: status, topicNotes: lines.dropFirst().map(String.init))
         }.value
     }
 }
 
-enum SafariDraftResult: String, Sendable {
+struct SafariDraftResult: Sendable {
+    let status: SafariDraftStatus
+    let topicNotes: [String]
+}
+
+enum SafariDraftStatus: String, Sendable {
     case ready = "READY"
     case scheduledFields = "SCHEDULE_FIELDS"
     case scheduleReview = "SCHEDULE_REVIEW"

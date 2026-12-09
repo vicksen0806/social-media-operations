@@ -8,6 +8,7 @@ function readText(path) {
 }
 
 let stage = "读取视频分发资料";
+let topicNotes = [];
 
 function isMissingReference(error) {
     const code = Number(error.errorNumber ?? error.number);
@@ -21,7 +22,11 @@ function ifPresent(action) {
 
 function run(args) {
     stage = "读取视频分发资料";
-    try { return prepare(args); }
+    topicNotes = [];
+    try {
+        const result = prepare(args);
+        return [result, ...topicNotes].join("\n");
+    }
     catch (error) {
         const detail = isMissingReference(error)
             ? "Safari 投稿窗口或标签页暂时不可用。请在 Safari 核对草稿后重试。"
@@ -59,11 +64,14 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
     const marker = "#studio-video-" + token;
     const youtube = draft.platform === "youtube";
     const facebook = draft.platform === "facebook";
+    const captionPicker = ["x", "tiktok", "instagram", "youtube", "facebook"].includes(draft.platform);
     // YouTube turns the fragment into a route, while Facebook drops it when creating a reel editor.
     const claimAfterNavigation = youtube || facebook;
     const url = claimAfterNavigation ? "about:blank" + marker :
         draft.platform === "bilibili" ? base + "&studio_video_draft=" + token : base + marker;
     const script = readText(editorPath);
+    const matchingSource = readText(editorPath.replace(/video-fill\.js$/, "topic-matching.js"));
+    const captionSource = readText(editorPath.replace(/video-fill\.js$/, "caption-topics.js"));
     const scheduleSource = draft.schedule ? readText(editorPath.replace(/video-fill\.js$/, "native-schedule.js")) : "null";
     const overseas = ["tiktok", "instagram", "youtube", "facebook"].includes(draft.platform);
     const overseasSource = overseas ? readText(editorPath.replace(/video-fill\.js$/, "overseas-video-fill.js")) : "null";
@@ -129,7 +137,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
             ",mode=" + JSON.stringify(mode) + ",chunk=" + JSON.stringify(chunk) +
             ";const overseasControls=(" + overseasSource + ");const nativeSchedule=(" +
             (mode === "schedule" || mode === "schedule-available" ? scheduleSource : "null") +
-            ");return (" + script + "\n); } catch (e) { return 'ERROR ' + e.message; } })()";
+            ");" + matchingSource + "\n" + captionSource + "\nreturn (" + script + "\n); } catch (e) { return 'ERROR ' + e.message; } })()";
         const result = safari.doJavaScript(code, {in: tab});
         if (typeof result === "string" && result.startsWith("ERROR ")) throw Error(result.slice(6));
         return result;
@@ -379,8 +387,8 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
         let overseasCoverTried = false;
         let instagramFocused = false;
         let instagramPreviewFocused = false;
-        let facebookTopicsChecked = false;
-        let facebookTopicWarning = null;
+        let captionTopicsChecked = false;
+        let captionTopicWarning = null;
         const earlyTasks = draft.platform === "x" || overseas ? [] : [
             ...(draft.topics?.length && draft.platform !== "bilibili" ? [["topics-available", addTopics]] : []),
             ...(draft.platform === "bilibili" ? [["category-available", setBilibiliCategory]] : []),
@@ -436,14 +444,18 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                 showStage("填写标题和正文");
                 return poll("verify");
             });
-            if (result === "facebook-topics-editable") {
-                try {
-                    addFacebookTopics();
-                    facebookTopicsChecked = true;
-                } catch (error) {
-                    checkStop();
-                    facebookTopicWarning = error.message;
-                }
+            if (result === "caption-topics-editable") {
+                const applied = withEditor(() => {
+                    try {
+                        addCaptionTopics();
+                        captionTopicsChecked = true;
+                    } catch (error) {
+                        checkStop();
+                        captionTopicWarning = error.message;
+                    }
+                    return true;
+                });
+                if (applied === "foreground-busy") delay(0.25);
                 continue;
             }
             const douyinReview = draft.platform === "douyin" &&
@@ -451,9 +463,9 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
             if (result === "ready" || douyinReview || result === "review-length") {
                 canClose = false;
                 const finished = withEditor(() => {
-                    let topicWarning = facebookTopicWarning;
-                    if (facebook && draft.topics?.length && result === "ready" && !facebookTopicsChecked && !topicWarning) {
-                        try { addFacebookTopics(); }
+                    let topicWarning = captionTopicWarning;
+                    if (captionPicker && draft.topics?.length && result === "ready" && !captionTopicsChecked && !topicWarning) {
+                        try { addCaptionTopics(); }
                         catch (error) {
                             checkStop();
                             topicWarning = error.message;
@@ -483,8 +495,8 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                             uploadCovers();
                         }
                     }
-                    if (facebook && draft.topics?.length && !topicWarning) {
-                        try { addFacebookTopics(true); }
+                    if (captionPicker && draft.topics?.length && !topicWarning) {
+                        try { addCaptionTopics(true); }
                         catch (error) {
                             checkStop();
                             topicWarning = error.message;
@@ -553,6 +565,8 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
     }
 
     function finishDraft(result, douyinReview, {needsCoverReview, topicWarning, pageWarning}, deadline) {
+        const notes = draft.topics?.length && poll("topic-notes");
+        topicNotes = notes ? JSON.parse(notes) : [];
         let scheduled, scheduleReceipt;
         if (draft.schedule) {
             const scheduleTimeout = youtube ? 90000 : 24000;
@@ -590,7 +604,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
             if (douyinReview) return "COPY_AND_SCHEDULE_REVIEW";
             return scheduled || "SCHEDULE_REVIEW";
         }
-        if (warnings) throw Error(warnings);
+        if (warnings) throw Error(warnings + (topicNotes.length ? " 已匹配 " + topicNotes.join("、") + "。" : ""));
         if (youtube) {
             showStage("核对 YouTube 发布确认页");
             const review = waitFor(() => {
@@ -617,42 +631,40 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
         if (!confirmed) throw Error("草稿已带入，请在 Safari 检查「分区」是否为「知识」。");
     }
 
-    function addFacebookTopics(readback = false) {
-        showStage("确认 Facebook 原生话题");
-        const mode = readback ? "facebook-topics-readback" : "facebook-topics";
+    function addCaptionTopics(readback = false) {
+        showStage("核对平台话题");
+        const mode = readback ? "caption-topics-readback" : "caption-topics";
         const result = waitFor(() => {
-            checkStop();
             const response = poll(mode);
-            return typeof response === "string" && response.startsWith("facebook-topics-") ? response : undefined;
-        }, readback ? 5000 : Math.min(19000 + draft.topics.length * 5500, 90000), 0.2);
+            return typeof response === "string" && response.startsWith("caption-topics-") ? response : undefined;
+        }, readback ? 3500 : Math.min(8000 + draft.topics.length * 11000, 180000), 0.25);
         checkStop();
-        if (result === "facebook-topics-ready") return;
-        if (readback && !result) throw Error("Facebook 投稿确认页未就绪，请在 Safari 核对。");
-        if (result === "facebook-topics-copy-changed") {
-            throw Error("Facebook 编辑器改动了配文，请在 Safari 核对正文和话题。");
+        if (result === "caption-topics-ready") return;
+        if (!result && !readback) {
+            waitFor(() => {
+                const response = poll("caption-topics-restore");
+                return response === "caption-topics-restored" || response === "caption-topics-copy-changed";
+            }, 2200, 0.25);
+            checkStop();
         }
-        const prefix = "facebook-topics-review ";
+        if (result === "caption-topics-copy-changed") {
+            throw Error("平台编辑器改动了配文，请在 Safari 核对正文和话题。");
+        }
+        const prefix = "caption-topics-review ";
         const unresolved = result?.startsWith(prefix) ? JSON.parse(result.slice(prefix.length)) : draft.topics.map(name => "#" + name);
-        throw Error("Facebook 填稿后请核对配文，未确认原生话题 " +
-            unresolved.join("、") + "，请在 Safari 核对。");
+        throw Error("请在 Safari 核对尚未确认的话题 " + [...new Set(unresolved)].join("、") + "。");
     }
 
     function addTopics() {
         showStage("关联平台话题");
-        const deadline = Date.now() + Math.min(draft.topics.length * 16000 + 5000, 240000);
+        const deadline = Date.now() + Math.min(draft.topics.length * 20000 + 5000, 240000);
         while (Date.now() < deadline) {
             checkStop();
             const result = poll("topics");
             if (result === "topics-ready") return;
             if (typeof result === "string" && result.startsWith("topics-missing ")) {
-                const {missing, createOnly} = JSON.parse(result.slice(15));
-                const format = names => names.map(name => "#" + name).join("、");
-                const unresolved = missing.filter(name => !createOnly.includes(name));
-                const details = [
-                    createOnly.length ? "平台仅提供新建话题：" + format(createOnly) : "",
-                    unresolved.length ? "平台未确认同名话题：" + format(unresolved) : ""
-                ].filter(Boolean);
-                throw Error("草稿已带入。" + details.join("；"));
+                const missing = JSON.parse(result.slice(15)).map(name => "#" + name);
+                throw Error("草稿已带入。未关联到已有话题 " + missing.join("、") + "。");
             }
             delay(0.25);
         }

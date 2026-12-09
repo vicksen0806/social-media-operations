@@ -234,8 +234,9 @@ struct VideoDraft: Encodable, Sendable {
             return Cover(ratio: ratio.rawValue, fileName: url.lastPathComponent, mimeType: mime, bytes: bytes)
         }
         let editorTopics: [String]?
-        if platform == .facebook {
-            editorTopics = PublicationTopics.hashtagNames(in: body)
+        if !nativeTopics {
+            let names = PublicationTopics.hashtagNames(in: body)
+            editorTopics = names.isEmpty ? nil : names
         } else {
             editorTopics = platform == .bilibili ? (topics ?? []) : nativeTopics && topics?.isEmpty == false ? topics : nil
         }

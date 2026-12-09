@@ -35,6 +35,7 @@
   shadow.append(panel);
   const show = message => { status.textContent = message; };
   let busy = false;
+  const topicNotes = [];
   close.onclick = () => { if (!busy) host.remove(); };
   host.addEventListener("focus-draft", () => {
     if (busy) return;
@@ -93,7 +94,7 @@
   function topicOptions() {
     return [...document.querySelectorAll("#creator-editor-topic-container .item")]
       .filter(item => visible(item) && !/新建话题|创建话题/.test(item.innerText))
-      .map(item => ({item, name: item.querySelector(".name")?.textContent.trim().replace(/^#\s*/, "")}))
+      .map(item => ({item, name: item.querySelector(".name")?.textContent.trim().replace(/^#\s*/, ""), metrics: item.innerText}))
       .filter(option => option.name);
   }
 
@@ -102,6 +103,7 @@
     return new Promise((resolve, reject) => {
       const observer = new MutationObserver(check);
       const timeout = setTimeout(() => check(true), milliseconds);
+      const interval = setInterval(check, 180);
       observer.observe(document.body, {subtree: true, childList: true, characterData: true, attributes: true});
       function check(expired) {
         try {
@@ -112,6 +114,7 @@
           reject(error);
         }
         clearTimeout(timeout);
+        clearInterval(interval);
         observer.disconnect();
       }
       check();
@@ -197,29 +200,48 @@
       }
       show("正在查找 " + query);
       let alternatives = [];
+      let selected = null;
+      let activeQuery = query;
+      const matcher = typeof topicMatching === "undefined" ? null : topicMatching;
       const confirmedInEditor = () => {
         checkEditor();
         const current = topicAnchors(editor);
         if (current.length === anchors.length) return false;
-        if (current.length !== anchors.length + 1 || topicName(current.at(-1)) !== tag) {
+        if (current.length !== anchors.length + 1 || topicName(current.at(-1)) !== (selected?.name ?? tag)) {
           throw new Error("话题已有变化，已暂停，请核对编辑器中实际选中的话题。");
         }
         return true;
       };
-      // An explicit retry gives a slow response more time than the automatic pass.
-      const match = await waitForTopic(() => {
-        if (confirmedInEditor()) return true;
-        if (!editor.textContent.endsWith(query)) throw new Error("正文已变化，已暂停添加话题。");
-        const options = topicOptions();
-        const names = options.map(option => option.name);
-        // The editor sometimes keeps the previous search menu on screen while loading.
-        if (names.length !== priorNames.length || names.some((name, index) => name !== priorNames[index])) {
-          alternatives = [...new Set(names)].slice(0, 5);
-        } else {
-          alternatives = [];
+      async function findMatch(before, near) {
+        const since = Date.now();
+        const timing = {};
+        return waitForTopic(() => {
+          if (confirmedInEditor()) return true;
+          if (!editor.textContent.endsWith(activeQuery)) throw new Error("正文已变化，已暂停添加话题。");
+          const options = topicOptions();
+          const names = options.map(option => option.name);
+          if (JSON.stringify(names) !== JSON.stringify(before)) alternatives = [...new Set(names)].slice(0, 5);
+          if (!matcher) return options.find(option => option.name === tag)?.item;
+          const settled = matcher.ready(timing, options, Date.now() - since);
+          const choice = matcher.choose(tag, options, {near, reserved: anchors.map(topicName).concat(tags.filter(name => name !== tag))});
+          if (!settled || !choice || (choice.tier > 0 && Date.now() - since < 1300)) return false;
+          selected = choice;
+          return choice.item;
+        }, matcher ? (near ? 2400 : 1350) : (offer ? 800 : 4800));
+      }
+      const lowercase = "#" + tag.toLowerCase();
+      const retryLowercase = matcher && lowercase !== query && /^[a-z]/i.test(tag);
+      let match = await findMatch(priorNames, !retryLowercase);
+      if (!match && retryLowercase) {
+        for (const retry of [lowercase, query]) {
+          if (!clearQuery(editor, activeQuery) || !document.execCommand("insertText", false, retry)) {
+            throw new Error("请在 Safari 核对话题搜索词。");
+          }
+          activeQuery = retry;
+          match = await findMatch([], true);
+          if (match) break;
         }
-        return options.find(option => option.name === tag)?.item;
-      }, offer ? 800 : 4800);
+      }
       if (match) {
         if (match !== true) {
           match.click();
@@ -227,9 +249,11 @@
             throw new Error("已点选 " + query + "，网页还未确认，请核对编辑器中的话题。");
           }
         }
-        confirmed.push(query);
+        const note = selected && matcher.receipt(tag, selected);
+        if (note) topicNotes.push(note);
+        confirmed.push("#" + (selected?.name ?? tag));
       } else {
-        if (!clearQuery(editor, query)) throw new Error("未确认话题，请核对正文末尾的搜索词。");
+        if (!clearQuery(editor, activeQuery)) throw new Error("未确认话题，请核对正文末尾的搜索词。");
         missing.push(query);
         if (offer) offerChoices(editor, tag, alternatives);
       }
@@ -335,7 +359,7 @@
     show("正在准备小红书图文…");
     fillProject(automatic.draft).then(() => {
       if (!onPublishPage() || previews() !== (automatic.draft.images?.length ?? 2)) throw new Error("请在 Safari 核对图片预览数量。");
-      automatic.finish(true, status.textContent);
+      automatic.finish(true, status.textContent, topicNotes);
     }).catch(error => {
       show(error.message);
       automatic.finish(false, error.message);

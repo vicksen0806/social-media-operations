@@ -31,6 +31,14 @@
         }
     }
     if (mode === "submission") return ["submitted", "ready"].includes(saved) ? "submitted" : "not-submitted";
+    if (mode === "topic-notes") {
+        const fields = window[stateKey];
+        return JSON.stringify([
+            ...Object.values(fields?.topicChoices || {}).map(choice => choice.note),
+            ...Object.values(fields?.bilibiliTopicChoices || {}).map(choice => choice.note),
+            ...(fields?.captionTopicFlow?.notes || [])
+        ].filter(Boolean));
+    }
     if (mode === "schedule-status") return window.__studioNativeSchedule ? "SCHEDULE_REVIEW" : "READY";
     if (mode === "schedule-diagnostics") return window.__studioNativeSchedule?.status || "";
     if (mode === "schedule-reset" && ["submitted", "ready"].includes(saved)) {
@@ -184,19 +192,27 @@
         }
         const fields = window[stateKey] ||= {token};
         const requested = draft.topics || [];
+        const choices = fields.bilibiliTopicChoices ||= Object.create(null);
+        const expected = requested.map(name => choices[name]?.name ?? name);
         const chips = [...box.querySelectorAll("svg.close")].map(icon => ({icon, name: normalize(icon.parentElement.textContent)}));
         const names = chips.map(chip => chip.name);
         const snapshot = JSON.stringify(names);
-        const matchesRequested = names.length === requested.length && requested.every(tag => names.includes(tag)) && !normalize(input?.value);
+        const matchesRequested = names.length === expected.length && expected.every(tag => names.includes(tag)) && !normalize(input?.value);
         if (mode === "bilibili-tags-receipt") return matchesRequested ? "bilibili-tags-ready" : "bilibili-tags-mismatch " + snapshot;
         if (mode === "bilibili-tag-target") {
             const probe = fields.bilibiliPointer;
             return probe?.snapshot === snapshot && probe.icon.isConnected && probe.matched &&
                 probe.icon.contains(probe.icon.ownerDocument.elementFromPoint(probe.x, probe.y)) ? "bilibili-target-verified" : "wait";
         }
-        const removable = fields.bilibiliTagsCleared ? chips.filter(chip => !requested.includes(chip.name)) : chips;
+        const pending = fields.bilibiliTag;
+        if (pending?.selection && names.includes(pending.selection.name)) {
+            choices[pending.name] = {name: pending.selection.name, note: topicMatching.receipt(pending.name, pending.selection, "")};
+            delete fields.bilibiliTag;
+            return "wait";
+        }
+        const removable = fields.bilibiliTagsCleared ? chips.filter(chip => !expected.includes(chip.name)) : chips;
         const extra = removable[0];
-        const missing = requested.filter(tag => !names.includes(tag));
+        const missing = requested.filter(tag => !names.includes(choices[tag]?.name ?? tag));
         if (extra || missing.length || names.length !== requested.length) delete fields.bilibiliTagsVerifiedAt;
         if (extra) {
             const previous = fields.bilibiliTagRemoval;
@@ -246,21 +262,44 @@
         }
         if (!missing.length) return "bilibili-tags-mismatch " + snapshot;
         if (!input || !visible(input) || !enabled(input)) return "wait";
-        const pending = fields.bilibiliTag;
-        if (pending && missing.includes(pending.name)) {
-            return Date.now() - pending.at < 1800 ? "wait" : "bilibili-tags-review " + JSON.stringify(missing);
-        }
-        if (normalize(input.value)) return "bilibili-tags-review " + JSON.stringify(missing);
         const name = missing[0];
         const doc = input.ownerDocument;
         const win = doc.defaultView;
-        input.focus();
-        if (doc.activeElement !== input) return "wait";
-        setBilibiliInput(input, name);
-        if (!input.isConnected || doc.activeElement !== input || input.value !== name) {
-            return "bilibili-tags-review " + JSON.stringify(missing);
+        if (!pending || pending.name !== name) {
+            if (normalize(input.value)) return "bilibili-tags-review " + JSON.stringify(missing);
+            input.focus();
+            if (doc.activeElement !== input) return "wait";
+            setBilibiliInput(input, name);
+            if (!input.isConnected || doc.activeElement !== input || input.value !== name) {
+                return "bilibili-tags-review " + JSON.stringify(missing);
+            }
+            fields.bilibiliTag = {name, at: Date.now()};
+            return "wait";
         }
-        fields.bilibiliTag = {name, at: Date.now()};
+        const elapsed = Date.now() - pending.at;
+        if (pending.committed) {
+            return elapsed < 2400 ? "wait" : "bilibili-tags-review " + JSON.stringify(missing);
+        }
+        if (input.value !== name || doc.activeElement !== input) return "bilibili-tags-review " + JSON.stringify(missing);
+        const rows = [...new Set([...topicMatching.linkedOptions(input),
+            ...box.querySelectorAll('.tag-suggestion [role="option"], .tag-suggestion-item, .tag-dropdown [role="option"], .recommend-tag-item')])];
+        const candidates = rows.filter(row => visible(row) && enabled(row)).map(node => ({
+            node, name: topicMatching.name(node.querySelector('[data-tag-name], .tag-name, .name')?.textContent ||
+                node.getAttribute("data-tag-name") || (node.innerText || "").split(/\r?\n/)[0]),
+            metrics: node.innerText, create: /新建|创建/.test(node.innerText)
+        }));
+        const selected = topicMatching.choose(name, candidates, {reserved: names.concat(expected.filter(tag => tag !== name))});
+        const stable = topicMatching.ready(pending, candidates, elapsed);
+        if (selected && stable && (selected.tier === 0 || elapsed >= 1350)) {
+            pending.selection = selected;
+            pending.committed = true;
+            pending.at = Date.now();
+            selected.node.click();
+            return "wait";
+        }
+        if (elapsed < 1450) return "wait";
+        pending.committed = true;
+        pending.at = Date.now();
         // A synthetic key event on the tag input invokes the editor without a native form submit.
         for (const type of ["keydown", "keyup"]) {
             if (doc.activeElement !== input || input.value !== name) break;
@@ -357,12 +396,14 @@
         if (mode === "topics-available") return !isDouyin || douyinTopicButton() ? "available" : "unavailable";
         const fields = window[stateKey] ||= {token};
         const attached = () => topicNodes(editor).map(topicName);
+        const choices = fields.topicChoices ||= Object.create(null);
+        const actualName = name => choices[name]?.name ?? name;
         const current = attached();
-        if (current.some(name => !videoTopics.includes(name))) {
+        const pendingName = fields.topicFlow?.selected?.name;
+        if (current.some(name => name !== pendingName && !videoTopics.some(original => actualName(original) === name))) {
             throw Error("草稿含有本次清单之外的话题，请在 Safari 核对。");
         }
-        if (!fields.topicFlow && current.length === videoTopics.length &&
-            videoTopics.every(name => current.includes(name)) &&
+        if (!fields.topicFlow && videoTopics.every(name => current.includes(actualName(name))) &&
             editorTextWithoutTopics(editor) === normalize(draft.body)) return "topics-ready";
         const flow = fields.topicFlow ||= {index: 0, missing: []};
         const bodyMatches = editorTextWithoutTopics(editor, flow.query) === normalize(draft.body) ||
@@ -422,28 +463,29 @@
             flow.index++;
             flow.query = null;
             flow.phase = null;
-            flow.xhsRetried = false;
-            flow.xhsCreateOnly = false;
-            delete flow.optionAt;
+            delete flow.search;
+            delete flow.selected;
         };
 
         const name = videoTopics[flow.index];
         if (!name) {
             if (flow.missing.length) {
-                const missing = flow.missing.filter(name => !attached().includes(name));
+                const missing = flow.missing.filter(name => !attached().includes(actualName(name)));
                 delete fields.topicFlow;
                 if (missing.length) {
-                    return "topics-missing " + JSON.stringify({
-                        missing,
-                        createOnly: (flow.createOnly || []).filter(name => missing.includes(name))
-                    });
+                    return "topics-missing " + JSON.stringify(missing);
                 }
             }
             editor.blur();
             delete fields.topicFlow;
             return "topics-ready";
         }
-        if (attached().includes(name)) {
+        if (flow.selected && attached().includes(flow.selected.name)) {
+            choices[name] = {name: flow.selected.name, note: topicMatching.receipt(name, flow.selected)};
+            advance();
+            return "topics-working";
+        }
+        if (attached().includes(actualName(name))) {
             advance();
             return "topics-working";
         }
@@ -519,8 +561,8 @@
         if (flow.phase === "xhs-retry") {
             if (Date.now() - flow.at < 450) return "topics-working";
             focus();
-            if (!insert(query)) throw Error("小红书未接收话题搜索词 " + query);
-            flow.query = query;
+            if (!insert(flow.search.query)) throw Error("小红书未接收话题搜索词 " + flow.search.query);
+            flow.query = flow.search.query;
             flow.phase = "search";
             flow.at = Date.now();
             return "topics-working";
@@ -541,7 +583,7 @@
                 flow.query = "#" + prefix;
             } else {
                 const chars = Array.from(name);
-                const prefix = chars.length > 2 ? chars.slice(0, 2).join("") : name;
+                const prefix = /^[a-z]/i.test(name) ? name : chars.slice(0, 2).join("");
                 focus();
                 if (!insert(prefix)) throw Error("小红书未接收话题搜索词 " + query);
                 flow.query = "#" + prefix;
@@ -558,45 +600,48 @@
             if (Date.now() - flow.at > 4000) throw Error("网站未完整写入话题搜索词 " + flow.query);
             return "topics-working";
         }
-        const xhsOptions = isDouyin ? [] : find("#creator-editor-topic-container .item").filter(node => {
-            if (!visible(node)) return false;
-            const label = node.querySelector(".name") || node.firstElementChild;
-            // Do not collapse differently named topics that contain invisible characters.
-            const raw = label?.textContent.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, "").replace(/^#[ \t]*/, "");
-            return raw === name;
-        });
-        const canCreate = node => /新建话题|创建话题/.test(node.innerText);
-        const options = isDouyin
-            ? find('[class*="tag-hash-view-name"]').filter(node => visible(node) && normalize(node.textContent).replace(/^#\s*/, "") === name)
-            : xhsOptions.filter(node => !canCreate(node));
-        if (!isDouyin && flow.query === query && xhsOptions.some(canCreate)) flow.xhsCreateOnly = true;
-        if (options.length === 1) {
-            flow.optionAt ??= Date.now();
-            if (Date.now() - flow.optionAt >= 200) {
-                (isDouyin ? options[0].parentElement?.parentElement || options[0] : options[0]).click();
-                flow.phase = "selected";
-                flow.at = Date.now();
-            }
-            return "topics-working";
-        }
-        delete flow.optionAt;
-        if (flow.query !== query && Date.now() - flow.at >= 1400) {
+        const elapsed = Date.now() - flow.at;
+        if (flow.query !== query && !flow.search) {
+            if (elapsed < 1250) return "topics-working";
             if (!isDouyin) focus();
             if (!insert(query.slice(flow.query.length))) {
                 throw Error("网站未接收完整话题搜索词 " + query);
             }
             flow.query = query;
             flow.at = Date.now();
-        } else if (Date.now() - flow.at > (isDouyin ? 8000 : 5500)) {
-            if (!eraseTopicText(editor, query)) throw Error("请在 Safari 核对尚未关联的话题 " + query);
-            if (!isDouyin && !flow.xhsRetried) {
-                flow.xhsRetried = true;
+            return "topics-working";
+        }
+        const candidates = isDouyin
+            ? find('[class*="tag-hash-view-name"]').filter(visible).map(label => {
+                const node = label.parentElement?.parentElement || label;
+                return {node, name: topicMatching.name(label.textContent), metrics: node.innerText};
+            })
+            : find("#creator-editor-topic-container .item").filter(visible).map(node => ({
+                node, name: topicMatching.name((node.querySelector(".name") || node.firstElementChild)?.textContent),
+                metrics: node.innerText, create: /新建话题|创建话题/.test(node.innerText)
+            }));
+        const search = flow.search ||= {query, attempt: 0};
+        const reserved = attached().concat(videoTopics.filter(original => original !== name));
+        const selected = topicMatching.choose(name, candidates, {reserved});
+        const stable = topicMatching.ready(search, candidates, elapsed);
+        const fallbackReady = stable && elapsed >= 1500;
+        const lowercase = "#" + name.toLowerCase();
+        const retry = !isDouyin && search.attempt === 0 && lowercase !== query &&
+            /^[a-z]/i.test(name) && (!selected || selected.tier > 0);
+        if (selected && stable && (selected.tier === 0 || (fallbackReady && !retry))) {
+            flow.selected = selected;
+            flow.phase = "selected";
+            flow.at = Date.now();
+            selected.node.click();
+        } else if ((retry && fallbackReady) || elapsed >= (isDouyin ? 5500 : 3000)) {
+            if (!eraseTopicText(editor, flow.query)) throw Error("请在 Safari 核对尚未关联的话题 " + flow.query);
+            if (retry || (!isDouyin && search.attempt < 2 && (search.attempt === 0 || search.query !== query))) {
+                flow.search = {query: retry ? lowercase : query, attempt: search.attempt + 1};
                 flow.query = null;
                 flow.phase = "xhs-retry";
                 flow.at = Date.now();
             } else {
                 flow.missing.push(name);
-                if (flow.xhsCreateOnly) (flow.createOnly ||= []).push(name);
                 advance();
             }
         }
@@ -1137,25 +1182,28 @@
     }
 
     const verifyPassively = mode === "verify-passive";
-    if ((!verifyPassively && !["verify", "copy-diagnostics", "facebook-topics", "facebook-topics-readback"].includes(mode)) || !submitted) return "wait";
+    if ((!verifyPassively && !["verify", "copy-diagnostics", "caption-topics", "caption-topics-readback", "caption-topics-restore"].includes(mode)) || !submitted) return "wait";
     const title = spec.title && (draft.platform === "bilibili" && one('input[placeholder="请输入稿件标题"]') || one(spec.title));
     const editor = draft.platform === "facebook"
         ? overseas.facebookComposer(["reel settings"]) && one(spec.body + ', [contenteditable="true"][aria-label*="Reel description" i]')
         : one(spec.body);
     const fields = window[stateKey] ||= {token};
     const facebook = draft.platform === "facebook";
-    const facebookCaption = facebook && draft.topics?.length && editor?.matches('[data-lexical-editor="true"]')
-        ? overseas.facebookCaptionPlan(draft.body) : null;
-    const comparableBody = facebook ? overseas.comparableFacebookCaption : normalize;
-    if (mode === "facebook-topics-readback") {
-        if (!facebookCaption || !overseas.manualPost()) return "wait";
-        if (comparableBody(getText(editor)) !== comparableBody(draft.body)) return "facebook-topics-copy-changed";
-        return overseas.facebookTopicReceipt(editor, facebookCaption);
-    }
-    if (mode === "facebook-topics") {
-        if (!facebook || !editor) return "wait";
-        if (!facebookCaption) return "facebook-topics-review " + JSON.stringify(draft.topics.map(name => "#" + name));
-        return overseas.facebookTopics(editor, facebookCaption, fields.facebookTopicFlow ||= {}, getText(editor));
+    const captionPicker = ["x", "tiktok", "instagram", "youtube", "facebook"].includes(draft.platform);
+    const captionPlan = captionPicker && draft.topics?.length ? captionTopics.plan(draft.body, draft.topics, facebook) : null;
+    const comparableBody = captionPlan ? captionTopics.compare : normalize;
+    if (mode.startsWith("caption-topics")) {
+        if (!captionPlan) return "caption-topics-ready";
+        if (!editor) return "wait";
+        if (facebook && !editor.matches('[data-lexical-editor="true"]')) {
+            return "caption-topics-review " + JSON.stringify(draft.topics.map(name => "#" + name));
+        }
+        const flow = fields.captionTopicFlow;
+        const current = getText(editor);
+        if (!flow && comparableBody(current) === comparableBody(draft.body)) return "caption-topics-ready";
+        if (!flow || (mode === "caption-topics-readback" && !flow.complete)) return "wait";
+        if (mode === "caption-topics-restore") return captionTopics.restore(editor, captionPlan, flow, current);
+        return captionTopics.step(editor, captionPlan, flow, current, {platform: draft.platform, visible, enabled});
     }
     const copyDiagnostics = () => {
         const warnings = [];
@@ -1210,11 +1258,14 @@
     }
     delete fields.instagramFile;
     const expectedTitle = normalize(draft.title);
-    const bodyToWrite = facebookCaption?.initial ?? draft.body;
+    const bodyToWrite = captionPlan && (!facebook || editor.matches('[data-lexical-editor="true"]'))
+        ? captionPlan.initial : draft.body;
     const expectedBody = comparableBody(bodyToWrite);
-    const matchesBody = text => text === expectedBody || Boolean(facebookCaption && fields.facebookTopicFlow &&
-        (text === comparableBody(draft.body) ||
-            facebookCaption.steps.some(step => comparableBody(step.expected) === text)));
+    const captionFlow = fields.captionTopicFlow;
+    const matchesBody = text => text === expectedBody || (captionPlan && (
+        text === comparableBody(draft.body) ||
+        (captionFlow?.expected !== undefined && text === comparableBody(captionFlow.expected)) ||
+        (captionFlow?.pending && text === comparableBody(captionFlow.pending.prefix + captionFlow.pending.query))));
     const fileStem = normalize(draft.fileName.replace(/\.[^.]+$/, ""));
     const presentTitle = getText(title);
 
@@ -1222,7 +1273,7 @@
     const presentBody = readBody();
     const draftJS = draft.platform === "tiktok" && editor.matches(".public-DraftEditor-content");
     const draftBlocks = () => [...editor.querySelectorAll('[data-block="true"]')];
-    const needsDraftSync = draftJS && presentBody === expectedBody &&
+    const needsDraftSync = draftJS && !captionFlow && presentBody === expectedBody &&
         normalize(draftBlocks().map(block => block.textContent).join("\n")) !== expectedBody;
     const titleDifferent = Boolean(title && presentTitle !== expectedTitle);
     const bodyDifferent = !matchesBody(presentBody) || needsDraftSync;
@@ -1333,7 +1384,7 @@
             }
             fields.bodyAt = Date.now();
             const clipboardData = new DataTransfer();
-            clipboardData.setData("text/plain", draft.body);
+            clipboardData.setData("text/plain", bodyToWrite);
             editor.dispatchEvent(new ClipboardEvent("paste", {bubbles: true, cancelable: true, clipboardData}));
             return "wait";
         }
@@ -1344,9 +1395,10 @@
         return copyDiagnostics() ? "review-length" : "wait";
     }
 
-    if (facebookCaption && !fields.facebookTopicFlow) {
-        fields.facebookTopicFlow = {};
-        return "facebook-topics-editable";
+    if (captionPlan && !captionFlow && comparableBody(getText(editor)) === expectedBody &&
+        (!facebook || editor.matches('[data-lexical-editor="true"]')) && saved !== "ready") {
+        fields.captionTopicFlow = {};
+        return "caption-topics-editable";
     }
     if (facebook && !(overseas.facebookPreviewReady() && overseas.manualPost())) {
         return "editable";

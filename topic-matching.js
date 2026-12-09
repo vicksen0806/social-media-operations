@@ -1,0 +1,91 @@
+const topicMatching = (() => {
+    const name = value => (value || "").trim().replace(/^[#＃][ \t]*/, "");
+    const folded = value => name(value).normalize("NFC")
+        .replace(/[\u00ad\u200b-\u200f\u202a-\u202e\u2060\ufeff]/g, "")
+        .replace(/[Ａ-Ｚａ-ｚ０-９＿]/g, char => String.fromCharCode(char.charCodeAt(0) - 0xfee0))
+        .toLowerCase().trim();
+
+    function oneEnglishEdit(left, right) {
+        if (Math.min(left.length, right.length) < 5 || !/^[a-z]+$/.test(left) || !/^[a-z]+$/.test(right)) return false;
+        if (Math.abs(left.length - right.length) > 1) return false;
+        const [short, long] = left.length <= right.length ? [left, right] : [right, left];
+        let index = 0;
+        while (index < short.length && short[index] === long[index]) index++;
+        if (short.length !== long.length) return short.slice(index) === long.slice(index + 1);
+        return short.slice(index + 1) === long.slice(index + 1) ||
+            short[index] === long[index + 1] && short[index + 1] === long[index] &&
+            short.slice(index + 2) === long.slice(index + 2);
+    }
+
+    function tier(requested, actual) {
+        if (name(requested) === name(actual)) return 0;
+        const left = folded(requested), right = folded(actual);
+        if (!left || !right) return Infinity;
+        if (left === right) return 1;
+        const latin = /^[a-z][a-z0-9_]*$/.test(left);
+        const expansion = right.startsWith(left) && (latin
+            ? left.length >= 4 && /^(?:[_ -][\p{L}\p{N}_]|\p{Script=Han})/u.test(right.slice(left.length))
+            : Array.from(left).length >= 3 && Array.from(right).length - Array.from(left).length <= 6);
+        return oneEnglishEdit(left, right) || expansion ? 2 : Infinity;
+    }
+
+    function popularity(text, topic = "") {
+        let clean = String(text || "").trim().replace(/^[#＃][ \t]*/, "");
+        if (topic && clean.startsWith(topic)) clean = clean.slice(topic.length).trim();
+        clean = clean.replace(/[,，]/g, "");
+        const match = clean.match(/(?:^|[^\p{L}\p{N}.])(\d+(?:\.\d+)?)\s*(万亿|[万萬亿億WwKkMmBb])?\s*\+?\s*(播放(?:量)?|浏览(?:量)?|瀏覽(?:量)?|阅读(?:量)?|閱覽(?:量)?|观看(?:次数)?|觀看(?:次數)?|views?|plays?|次播放|次浏览|次观看|投稿|作品|笔记|篇笔记|个作品|人参与|posts?|videos?|uses?)/iu);
+        if (!match) return null;
+        const units = {"万亿": 1e12, 万: 1e4, 萬: 1e4, 亿: 1e8, 億: 1e8, w: 1e4, k: 1e3, m: 1e6, b: 1e9};
+        const value = Number(match[1]) * (units[match[2]?.toLowerCase()] || 1);
+        if (!Number.isFinite(value)) return null;
+        const views = /播放|浏览|瀏覽|阅读|閱覽|观看|觀看|views?|plays?/i.test(match[3]);
+        return {value, views, label: match[0].trim().replace(/^[^\d]+/, "")};
+    }
+
+    function choose(requested, candidates, {near = true, reserved = []} = {}) {
+        const used = new Set(reserved.map(folded));
+        const ranked = candidates.filter(item => item.name && !item.create && !used.has(folded(item.name)))
+            .map(item => ({...item, tier: tier(requested, item.name), count: popularity(item.metrics, item.name)}))
+            .filter(item => item.tier <= (near ? 2 : 0));
+        const bestTier = Math.min(...ranked.map(item => item.tier));
+        const eligible = ranked.filter(item => item.tier === bestTier);
+        const views = eligible.some(item => item.count?.views);
+        const count = item => item.count && item.count.views === views ? item.count.value : -1;
+        return eligible.sort((a, b) => count(b) - count(a))[0];
+    }
+
+    function ready(flow, candidates, elapsed, minimum = 650) {
+        const signature = JSON.stringify(candidates.map(item => [item.name, item.metrics, item.create]));
+        if (signature !== flow.signature) {
+            flow.signature = signature;
+            flow.stableAt = Date.now();
+        }
+        return elapsed >= minimum && Date.now() - flow.stableAt >= 250;
+    }
+
+    function receipt(requested, selected, prefix = "#") {
+        return requested === selected.name ? null :
+            prefix + requested + " → " + prefix + selected.name +
+            (selected.count ? "（" + selected.count.label + "）" : "");
+    }
+
+    function candidates(rows, {visible, enabled, control = row => row, label} = {}) {
+        return rows.filter(row => visible(row) && enabled(row)).map(row => {
+            const text = row.innerText || row.textContent || "";
+            const raw = label?.(row) || text.split(/\r?\n/)[0];
+            const match = raw.trim().match(/^[#＃]([\p{L}\p{M}\p{N}_\p{Cf}]+)/u);
+            const node = match && control(row);
+            return node && {node, name: match[1], metrics: text,
+                create: /新建话题|创建话题|create (?:new )?(?:topic|hashtag)/i.test(text)};
+        }).filter(Boolean);
+    }
+
+    function linkedOptions(editor) {
+        const owner = editor.closest('[role="combobox"], [aria-controls], [aria-owns]') || editor;
+        const ids = [owner.getAttribute("aria-controls"), owner.getAttribute("aria-owns")].filter(Boolean).join(" ").split(/\s+/);
+        const lists = ids.filter(Boolean).map(id => editor.ownerDocument.getElementById(id));
+        return lists.flatMap(list => [...(list?.querySelectorAll('[role="option"]') || [])]);
+    }
+
+    return {name, folded, tier, choose, ready, receipt, popularity, candidates, linkedOptions};
+})();

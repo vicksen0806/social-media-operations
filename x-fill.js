@@ -14,9 +14,17 @@
     const submit=scope.querySelector('[data-testid=tweetButton], [data-testid=tweetButtonInline]');
     const busy=attachments?.querySelector('[role=progressbar]');
     if (!window.__cwXStarted && (body||attachments?.childElementCount)) throw Error("X 编辑器已有内容，已保留。请先检查这份草稿。");
+    const tags = [...draft.body.matchAll(/#[\p{L}\p{M}\p{N}_]+/gu)].map(match => topicMatching.name(match[0]));
+    const plan = captionTopics.plan(draft.body, tags, false);
     if(window.__cwXStarted) {
-        if (body && body!==normalize(draft.body)) throw Error("X 草稿正文和项目不同，请在网页核对。");
-        if (photos.length===draft.count && !busy && body===normalize(draft.body) && submit && !submit.disabled && submit.getAttribute('aria-disabled')!=='true') return "ready";
+        if (plan && (window.__cwXTopics || captionTopics.compare(body) === captionTopics.compare(plan.initial))) {
+            const flow = window.__cwXTopics ||= {};
+            const result = captionTopics.step(field, plan, flow, body, {platform: "x", visible,
+                enabled: node => !node.matches(':disabled,[aria-disabled="true"]')});
+            if (result === "wait") return "pending";
+            if (result !== "caption-topics-ready") throw Error("请在 Safari 核对 X 草稿的话题与正文。");
+        } else if (body && body!==normalize(draft.body)) throw Error("X 草稿正文和项目不同，请在网页核对。");
+        if (photos.length===draft.count && !busy && submit && !submit.disabled && submit.getAttribute('aria-disabled')!=='true') return "ready";
         return "pending";
     }
     if(mode==="inspect")return "empty";
@@ -37,7 +45,7 @@
     selection.removeAllRanges();
     selection.addRange(range);
     const clipboard=new DataTransfer();
-    clipboard.setData("text/plain",draft.body);
+    clipboard.setData("text/plain",plan?.initial ?? draft.body);
     field.dispatchEvent(new ClipboardEvent("paste",{bubbles:true,cancelable:true,clipboardData:clipboard}));
     return "pending";
 })()

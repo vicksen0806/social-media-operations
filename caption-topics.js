@@ -1,0 +1,219 @@
+const captionTopics = (() => {
+    const hashtag = /(?<![\p{L}\p{M}\p{N}_#\/])#[\p{L}\p{M}\p{N}_\u200b\u2060\ufeff]+/gu;
+    const compare = text => (text || "").replace(/\s+/g, " ").trim().replace(hashtag, tag => "#" + topicMatching.folded(tag));
+    const nativeSelector = 'span[data-lexical-text="true"][spellcheck="false"], a[href*="/hashtag/"]';
+    const nativeNames = editor => [...editor.querySelectorAll(nativeSelector)].map(node => topicMatching.folded(node.textContent));
+
+    function plan(body, requested, facebook) {
+        const tail = /(?:^|\s)((?:#[\p{L}\p{M}\p{N}_]+\s*)+)$/u.exec(body);
+        const matches = [...body.matchAll(hashtag)].filter(match => facebook ||
+            (tail && match.index >= tail.index && requested.includes(topicMatching.name(match[0]))));
+        if (!matches.length) return null;
+        const lead = body.slice(0, matches[0].index).trimEnd();
+        let offset = lead.length;
+        const steps = matches.map(match => {
+            const end = match.index + match[0].length;
+            const step = {name: topicMatching.name(match[0]), prefix: body.slice(offset, match.index), tag: match[0]};
+            offset = end;
+            return step;
+        });
+        return {lead, initial: lead + steps[0].prefix + steps[0].tag, steps, tail: body.slice(offset), body};
+    }
+
+    function options(editor, platform, visible, enabled) {
+        const doc = editor.ownerDocument;
+        const dialog = editor.closest('[role="dialog"], ytcp-uploads-dialog');
+        const rows = topicMatching.linkedOptions(editor);
+        const selectors = {
+            x: '[data-testid="typeaheadResult"], [data-testid="typeaheadDropdown"] [role="option"]',
+            tiktok: '[data-e2e*="hashtag-suggestion" i] [role="option"], [class*="hashtag-suggestion" i] [role="option"], [data-e2e="mention-list"] [role="option"]',
+            instagram: '[role="listbox"] [role="option"]',
+            youtube: 'ytcp-social-suggestions [role="option"], ytcp-social-suggestions tp-yt-paper-item, ytcp-hashtag-suggestions [role="option"]',
+            facebook: 'ul[role="listbox"] li[role="option"]'
+        };
+        const root = platform === "youtube" || platform === "instagram" ? dialog : doc;
+        if (root) rows.push(...root.querySelectorAll(selectors[platform]));
+        const control = row => {
+            if (platform !== "facebook") return row;
+            const found = [...row.querySelectorAll('div[role="none"][tabindex="-1"], button, [role="button"]')]
+                .filter(node => visible(node) && enabled(node));
+            return found.length === 1 ? found[0] : null;
+        };
+        const label = row => {
+            const labels = [...row.querySelectorAll('[data-testid="typeaheadResult"], [data-hashtag], span, div')]
+                .map(node => node.textContent.trim()).filter(text => /^[#＃][\p{L}\p{M}\p{N}_\p{Cf}]+$/u.test(text));
+            const names = [...new Set(labels)];
+            return names.length === 1 ? names[0] : null;
+        };
+        return topicMatching.candidates([...new Set(rows)], {visible, enabled, control, label});
+    }
+
+    function edit(editor, value, replaceTail = "") {
+        const doc = editor.ownerDocument;
+        editor.focus();
+        if (doc.activeElement !== editor) return false;
+        if ("value" in editor) {
+            if (replaceTail && !editor.value.endsWith(replaceTail)) return false;
+            editor.setSelectionRange(editor.value.length - replaceTail.length, editor.value.length);
+            if (doc.execCommand("insertText", false, value)) return true;
+            editor.setRangeText(value, editor.selectionStart, editor.selectionEnd, "end");
+            editor.dispatchEvent(new doc.defaultView.Event("input", {bubbles: true}));
+            return true;
+        }
+        const walker = doc.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+        let last;
+        while (walker.nextNode()) if (walker.currentNode.length) last = walker.currentNode;
+        if (!replaceTail && value.startsWith(" ") && /[^\S\r\n]$/.test(last?.textContent || "")) value = value.slice(1);
+        const range = doc.createRange();
+        const lastTopic = last?.parentElement.closest(nativeSelector);
+        if (replaceTail) {
+            if (!last?.textContent.endsWith(replaceTail) || lastTopic) return false;
+            range.setStart(last, last.length - replaceTail.length);
+            range.setEnd(last, last.length);
+        } else {
+            if (lastTopic) range.setStartAfter(lastTopic);
+            else if (last) range.setStart(last, last.length);
+            else range.selectNodeContents(editor);
+            range.collapse(false);
+        }
+        const selection = doc.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+        return doc.execCommand("insertText", false, value);
+    }
+
+    function step(editor, plan, flow, text, {platform, visible, enabled}) {
+        const actual = compare(text);
+        const facebook = platform === "facebook";
+        const native = facebook ? nativeNames(editor) : [];
+        flow.expected ??= plan.lead;
+        flow.index ??= 0;
+        flow.missing ??= [];
+        flow.used ??= [];
+        flow.notes ??= [];
+        if (flow.complete) {
+            if (actual !== compare(flow.expected)) return "caption-topics-copy-changed";
+            if (editor.ownerDocument.activeElement === editor) editor.blur();
+            const missing = [...flow.missing, ...flow.used.filter(tag => facebook && !native.includes(topicMatching.folded(tag)))];
+            return missing.length ? "caption-topics-review " + JSON.stringify(missing) : "caption-topics-ready";
+        }
+        const next = plan.steps[flow.index];
+        if (!next) {
+            const complete = flow.expected + plan.tail;
+            if (actual !== compare(complete)) {
+                if (actual !== compare(flow.expected)) return "caption-topics-copy-changed";
+                if (!edit(editor, plan.tail)) return "wait";
+            }
+            flow.expected = complete;
+            flow.complete = true;
+            return "wait";
+        }
+        if (!flow.pending) {
+            const prefix = flow.expected + next.prefix;
+            const original = prefix + next.tag;
+            const firstAlreadyTyped = flow.index === 0 && actual === compare(plan.initial);
+            if (!firstAlreadyTyped) {
+                if (actual !== compare(flow.expected)) return "caption-topics-copy-changed";
+                if (!edit(editor, next.prefix + next.tag)) return "wait";
+            }
+            flow.pending = {prefix, original, query: next.tag, at: Date.now()};
+            return "wait";
+        }
+        const pending = flow.pending;
+        const finish = (expected, selected) => {
+            flow.expected = expected;
+            flow.index++;
+            if (selected) {
+                flow.used.push(selected.name);
+                const note = topicMatching.receipt(next.name, selected);
+                if (note) flow.notes.push(note);
+            } else if (facebook) {
+                flow.missing.push(next.tag);
+            }
+            delete flow.pending;
+        };
+        const typed = pending.prefix + pending.query;
+        const now = Date.now(), elapsed = now - pending.at;
+        if (pending.selected) {
+            const expected = pending.prefix + "#" + pending.selected.name;
+            const confirmed = actual === compare(expected) &&
+                (facebook ? native.includes(topicMatching.folded(pending.selected.name)) :
+                    actual !== compare(typed) || !options(editor, platform, visible, enabled).length);
+            if (confirmed) finish(expected, pending.selected);
+            else if (now - pending.clickedAt > 2600) {
+                if (actual !== compare(pending.original)) return "caption-topics-copy-changed";
+                if (pending.selected.tier > 0 && !facebook) flow.missing.push(next.tag);
+                finish(pending.original, null);
+            }
+            return "wait";
+        }
+        if (actual !== compare(typed)) {
+            return elapsed < 1300 && [flow.expected, pending.original].some(value => actual === compare(value))
+                ? "wait" : "caption-topics-copy-changed";
+        }
+        if (facebook && native.includes(topicMatching.folded(next.tag))) {
+            finish(pending.original, {name: next.name});
+            return "wait";
+        }
+        const rows = options(editor, platform, visible, enabled);
+        pending.hadOptions ||= rows.some(row => !row.create);
+        const reserved = flow.used.concat(plan.steps.filter(step => step.name !== next.name).map(step => step.name));
+        const candidate = topicMatching.choose(next.name, rows, {reserved});
+        const stable = topicMatching.ready(pending, rows, elapsed, facebook ? 850 : 600);
+        if (candidate && stable && (candidate.tier === 0 || elapsed >= 1400)) {
+            pending.selected = candidate;
+            pending.clickedAt = now;
+            candidate.node.click();
+            return "wait";
+        }
+        if (elapsed < (facebook ? 3200 : 1750)) return "wait";
+        // Probing a shorter query is useful where the picker visibly limits its result list.
+        if (facebook && !pending.retried && /^[a-z]{5,}$/i.test(next.name) && rows.length) {
+            const shorter = next.tag.slice(0, -1);
+            if (edit(editor, shorter, pending.query)) {
+                flow.pending = {...pending, query: shorter, retried: true, at: now};
+                return "wait";
+            }
+        }
+        if (pending.query !== next.tag) {
+            if (!edit(editor, next.tag, pending.query)) return "caption-topics-copy-changed";
+            flow.pending = {...pending, query: next.tag, at: now, retried: true};
+            return "wait";
+        }
+        if (!facebook && pending.hadOptions) flow.missing.push(next.tag);
+        finish(pending.original, null);
+        return "wait";
+    }
+
+    function restore(editor, plan, flow, text) {
+        if (flow.complete) return compare(text) === compare(flow.expected) ? "caption-topics-restored" : "wait";
+        const pending = flow.pending;
+        const index = flow.index || 0;
+        const prefix = flow.expected ?? plan.lead;
+        const actual = compare(text);
+        let missing = plan.steps.slice(index);
+        let expected = prefix;
+        let replaceTail = "";
+        let append = missing.map(step => step.prefix + step.tag).join("") + plan.tail;
+        if (pending && actual === compare(pending.prefix + pending.query)) {
+            if (pending.query === missing[0].tag) {
+                expected = pending.original;
+                missing = missing.slice(1);
+                append = missing.map(step => step.prefix + step.tag).join("") + plan.tail;
+            } else {
+                expected = pending.prefix;
+                replaceTail = pending.query;
+                append = missing[0].tag + missing.slice(1).map(step => step.prefix + step.tag).join("") + plan.tail;
+            }
+        } else if (actual !== compare(prefix)) {
+            return "caption-topics-copy-changed";
+        }
+        if (append && !edit(editor, append, replaceTail)) return "wait";
+        flow.expected = expected + append;
+        flow.missing = (flow.missing || []).concat(plan.steps.slice(index).map(step => step.tag));
+        flow.complete = true;
+        return "wait";
+    }
+
+    return {plan, step, compare, restore};
+})();
