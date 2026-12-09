@@ -673,8 +673,7 @@
                 return "submitted";
             }
             if (mode === "cover-check") {
-                if (draft.platform === "facebook" && flow.save &&
-                    !overseas.facebookComposer(["edit thumbnail"]) && overseas.facebookComposer(["reel settings"])) {
+                if (draft.platform === "facebook" && flow.save && overseas.manualPost()) {
                     flow.accepted = true;
                     return "accepted";
                 }

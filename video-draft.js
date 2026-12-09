@@ -399,8 +399,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                 const needsCoverReview = covers.length > 0 && poll("cover-finish") !== "confirmed";
                 return finishDraft("ready", false, {needsCoverReview}, deadline);
             }
-            if (overseas && covers.length && !overseasCoverTried &&
-                (!facebook || !draft.topics?.length || facebookTopicsChecked) &&
+            if (overseas && !facebook && covers.length && !overseasCoverTried &&
                 poll("cover-available") === "available") {
                 withEditor(() => {
                     overseasCoverTried = true;
@@ -453,8 +452,20 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                     let needsCoverReview = false;
                     if (covers.length) {
                         if (overseas) {
-                            try { uploadCovers(); }
-                            catch (error) {
+                            try {
+                                if (facebook) {
+                                    // Finish the thumbnail only after the video is ready. Safari can
+                                    // defer the file preview in an inactive Facebook thumbnail dialog.
+                                    const covered = waitFor(() => withForeground(() => {
+                                        uploadCovers();
+                                        return true;
+                                    }, {temporary: true}) === true, 12000);
+                                    checkStop();
+                                    if (!covered) throw Error("Safari 忙于其他投稿，Facebook 封面未确认。");
+                                } else {
+                                    uploadCovers();
+                                }
+                            } catch (error) {
                                 checkStop();
                                 needsCoverReview = true;
                             }
