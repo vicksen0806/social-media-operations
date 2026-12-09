@@ -55,7 +55,7 @@ const captionTopics = (() => {
         if ("value" in editor) {
             if (replaceTail && !editor.value.endsWith(replaceTail)) return false;
             editor.setSelectionRange(editor.value.length - replaceTail.length, editor.value.length);
-            if (doc.execCommand("insertText", false, value)) return true;
+            if (doc.execCommand(value ? "insertText" : "delete", false, value)) return true;
             editor.setRangeText(value, editor.selectionStart, editor.selectionEnd, "end");
             editor.dispatchEvent(new doc.defaultView.Event("input", {bubbles: true}));
             return true;
@@ -67,9 +67,15 @@ const captionTopics = (() => {
         const range = doc.createRange();
         const lastTopic = last?.parentElement.closest(nativeSelector);
         if (replaceTail) {
-            if (!last?.textContent.endsWith(replaceTail) || lastTopic) return false;
-            range.setStart(last, last.length - replaceTail.length);
-            range.setEnd(last, last.length);
+            if (!last?.textContent.endsWith(replaceTail)) return false;
+            if (lastTopic) {
+                if (lastTopic.textContent !== replaceTail) return false;
+                range.setStartBefore(lastTopic);
+                range.setEndAfter(lastTopic);
+            } else {
+                range.setStart(last, last.length - replaceTail.length);
+                range.setEnd(last, last.length);
+            }
         } else {
             if (lastTopic) range.setStartAfter(lastTopic);
             else if (last) range.setStart(last, last.length);
@@ -79,7 +85,7 @@ const captionTopics = (() => {
         const selection = doc.getSelection();
         selection.removeAllRanges();
         selection.addRange(range);
-        return doc.execCommand("insertText", false, value);
+        return doc.execCommand(value ? "insertText" : "delete", false, value);
     }
 
     function step(editor, plan, flow, text, {platform, visible, enabled}) {
@@ -94,7 +100,9 @@ const captionTopics = (() => {
         if (flow.complete) {
             if (actual !== compare(flow.expected)) return "caption-topics-copy-changed";
             if (editor.ownerDocument.activeElement === editor) editor.blur();
-            const missing = [...flow.missing, ...flow.used.filter(tag => facebook && !native.includes(topicMatching.folded(tag)))];
+            const missing = [...flow.missing,
+                ...flow.used.filter(tag => facebook && !native.includes(topicMatching.folded(tag)))
+                    .map(tag => topicMatching.skipped(tag, []))];
             return missing.length ? "caption-topics-review " + JSON.stringify(missing) : "caption-topics-ready";
         }
         const next = plan.steps[flow.index];
@@ -127,10 +135,14 @@ const captionTopics = (() => {
                 flow.used.push(selected.name);
                 const note = topicMatching.receipt(next.name, selected);
                 if (note) flow.notes.push(note);
-            } else if (facebook) {
-                flow.missing.push(next.tag);
             }
             delete flow.pending;
+        };
+        const skip = () => {
+            if (!edit(editor, "", pending.query)) return "wait";
+            flow.missing.push(topicMatching.skipped(next.name, pending.create ? [{create:true}] : []));
+            finish(pending.prefix, null);
+            return "wait";
         };
         const typed = pending.prefix + pending.query;
         const now = Date.now(), elapsed = now - pending.at;
@@ -141,9 +153,8 @@ const captionTopics = (() => {
                     actual !== compare(typed) || !options(editor, platform, visible, enabled).length);
             if (confirmed) finish(expected, pending.selected);
             else if (now - pending.clickedAt > 2600) {
-                if (actual !== compare(pending.original)) return "caption-topics-copy-changed";
-                if (pending.selected.tier > 0 && !facebook) flow.missing.push(next.tag);
-                finish(pending.original, null);
+                if (actual !== compare(typed)) return "caption-topics-copy-changed";
+                return skip();
             }
             return "wait";
         }
@@ -151,14 +162,10 @@ const captionTopics = (() => {
             return elapsed < 1300 && [flow.expected, pending.original].some(value => actual === compare(value))
                 ? "wait" : "caption-topics-copy-changed";
         }
-        if (facebook && native.includes(topicMatching.folded(next.tag))) {
-            finish(pending.original, {name: next.name});
-            return "wait";
-        }
         const rows = options(editor, platform, visible, enabled);
-        pending.hadOptions ||= rows.some(row => !row.create);
+        pending.create ||= topicMatching.offersCreation(next.name, rows);
         const reserved = flow.used.concat(plan.steps.filter(step => step.name !== next.name).map(step => step.name));
-        const candidate = topicMatching.choose(next.name, rows, {reserved});
+        const candidate = topicMatching.choose(next.name, rows, {reserved, creationSeen: pending.create});
         const stable = topicMatching.ready(pending, rows, elapsed, facebook ? 850 : 600);
         if (candidate && stable && (candidate.tier === 0 || elapsed >= 1400)) {
             pending.selected = candidate;
@@ -166,6 +173,7 @@ const captionTopics = (() => {
             candidate.node.click();
             return "wait";
         }
+        if (!candidate && pending.create && stable && elapsed >= 1450) return skip();
         if (elapsed < (facebook ? 3200 : 1750)) return "wait";
         // Probing a shorter query is useful where the picker visibly limits its result list.
         if (facebook && !pending.retried && /^[a-z]{5,}$/i.test(next.name) && rows.length) {
@@ -175,14 +183,7 @@ const captionTopics = (() => {
                 return "wait";
             }
         }
-        if (pending.query !== next.tag) {
-            if (!edit(editor, next.tag, pending.query)) return "caption-topics-copy-changed";
-            flow.pending = {...pending, query: next.tag, at: now, retried: true};
-            return "wait";
-        }
-        if (!facebook && pending.hadOptions) flow.missing.push(next.tag);
-        finish(pending.original, null);
-        return "wait";
+        return skip();
     }
 
     function restore(editor, plan, flow, text) {
@@ -191,26 +192,22 @@ const captionTopics = (() => {
         const index = flow.index || 0;
         const prefix = flow.expected ?? plan.lead;
         const actual = compare(text);
-        let missing = plan.steps.slice(index);
-        let expected = prefix;
-        let replaceTail = "";
-        let append = missing.map(step => step.prefix + step.tag).join("") + plan.tail;
+        const remaining = plan.steps.slice(index);
+        const expected = prefix + remaining.map(step => step.prefix).join("") + plan.tail;
         if (pending && actual === compare(pending.prefix + pending.query)) {
-            if (pending.query === missing[0].tag) {
-                expected = pending.original;
-                missing = missing.slice(1);
-                append = missing.map(step => step.prefix + step.tag).join("") + plan.tail;
-            } else {
-                expected = pending.prefix;
-                replaceTail = pending.query;
-                append = missing[0].tag + missing.slice(1).map(step => step.prefix + step.tag).join("") + plan.tail;
-            }
-        } else if (actual !== compare(prefix)) {
+            const tail = remaining.slice(1).map(step => step.prefix).join("") + plan.tail;
+            if (!edit(editor, tail, pending.query)) return "wait";
+        } else if (!pending && index === 0 && actual === compare(plan.initial)) {
+            const tail = remaining.slice(1).map(step => step.prefix).join("") + plan.tail;
+            if (!edit(editor, tail, remaining[0].tag)) return "wait";
+        } else if (actual === compare(prefix)) {
+            const tail = remaining.map(step => step.prefix).join("") + plan.tail;
+            if (tail && !edit(editor, tail)) return "wait";
+        } else {
             return "caption-topics-copy-changed";
         }
-        if (append && !edit(editor, append, replaceTail)) return "wait";
-        flow.expected = expected + append;
-        flow.missing = (flow.missing || []).concat(plan.steps.slice(index).map(step => step.tag));
+        flow.expected = expected;
+        flow.missing = (flow.missing || []).concat(remaining.map(step => topicMatching.skipped(step.name, [])));
         flow.complete = true;
         return "wait";
     }

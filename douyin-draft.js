@@ -145,8 +145,10 @@ function prepare([payloadPath, editorPath, token, profile]) {
         }
         return false;
     },45,"图片或文案尚未完整核对，请在抖音编辑页检查。");
-    const notes = JSON.parse(evaluate("return JSON.stringify(window.__cwDyTopicReceipt?.notes || []);"));
-    return [fillSchedule(payload.schedule), ...notes].join("\n");
+    const receipt = JSON.parse(evaluate("return JSON.stringify(window.__cwDyTopicReceipt || {});"));
+    const status = fillSchedule(payload.schedule);
+    if (receipt.warnings?.length) throw Error("草稿已带入。已跳过 " + receipt.warnings.join("、") + "。");
+    return [status, ...(receipt.notes || [])].join("\n");
     function fillSchedule(schedule) {
         if (!schedule) return evaluate("return Boolean(window.__studioNativeSchedule);") ? "SCHEDULE_REVIEW" : "READY";
         const source = readFile(editorPath.replace(/[^/]+$/, "native-schedule.js"));

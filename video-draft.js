@@ -652,7 +652,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
         }
         const prefix = "caption-topics-review ";
         const unresolved = result?.startsWith(prefix) ? JSON.parse(result.slice(prefix.length)) : draft.topics.map(name => "#" + name);
-        throw Error("请在 Safari 核对尚未确认的话题 " + [...new Set(unresolved)].join("、") + "。");
+        throw Error("草稿已带入。已跳过 " + [...new Set(unresolved)].join("、") + "。");
     }
 
     function addTopics() {
@@ -663,8 +663,8 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
             const result = poll("topics");
             if (result === "topics-ready") return;
             if (typeof result === "string" && result.startsWith("topics-missing ")) {
-                const missing = JSON.parse(result.slice(15)).map(name => "#" + name);
-                throw Error("草稿已带入。未关联到已有话题 " + missing.join("、") + "。");
+                const missing = JSON.parse(result.slice(15));
+                throw Error("草稿已带入。已跳过 " + missing.join("、") + "。");
             }
             delay(0.25);
         }
@@ -689,6 +689,10 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
         }, 35000, 0.25);
         checkStop();
         if (result === "bilibili-tags-ready") return null;
+        const skippedPrefix = "bilibili-tags-skipped ";
+        if (result?.startsWith(skippedPrefix)) {
+            return "草稿已带入。已跳过 " + JSON.parse(result.slice(skippedPrefix.length)).join("、") + "。";
+        }
         const extraPrefix = "bilibili-tags-extra ";
         if (result?.startsWith(extraPrefix)) {
             const extra = JSON.parse(result.slice(extraPrefix.length));
@@ -708,6 +712,10 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
         if (draft.platform !== "bilibili" || !draft.topics) return null;
         const receipt = poll("bilibili-tags-receipt");
         if (receipt === "bilibili-tags-ready") return null;
+        const skippedPrefix = "bilibili-tags-skipped ";
+        if (receipt?.startsWith(skippedPrefix)) {
+            return "草稿已带入。已跳过 " + JSON.parse(receipt.slice(skippedPrefix.length)).join("、") + "。";
+        }
         const prefix = "bilibili-tags-mismatch ";
         const actual = receipt?.startsWith(prefix) ? JSON.parse(receipt.slice(prefix.length)) : null;
         return "B 站标签最终回读未通过" + (actual ? "，网页现有「" + actual.join("、") + "」" : "") + "。请在 Safari 核对。";

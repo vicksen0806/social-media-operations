@@ -193,12 +193,15 @@
         const fields = window[stateKey] ||= {token};
         const requested = draft.topics || [];
         const choices = fields.bilibiliTopicChoices ||= Object.create(null);
-        const expected = requested.map(name => choices[name]?.name ?? name);
+        const skipped = fields.bilibiliTopicSkips ||= Object.create(null);
+        const expected = requested.filter(name => !skipped[name]).map(name => choices[name]?.name ?? name);
+        const resolved = () => Object.keys(skipped).length
+            ? "bilibili-tags-skipped " + JSON.stringify(Object.values(skipped)) : "bilibili-tags-ready";
         const chips = [...box.querySelectorAll("svg.close")].map(icon => ({icon, name: normalize(icon.parentElement.textContent)}));
         const names = chips.map(chip => chip.name);
         const snapshot = JSON.stringify(names);
         const matchesRequested = names.length === expected.length && expected.every(tag => names.includes(tag)) && !normalize(input?.value);
-        if (mode === "bilibili-tags-receipt") return matchesRequested ? "bilibili-tags-ready" : "bilibili-tags-mismatch " + snapshot;
+        if (mode === "bilibili-tags-receipt") return matchesRequested ? resolved() : "bilibili-tags-mismatch " + snapshot;
         if (mode === "bilibili-tag-target") {
             const probe = fields.bilibiliPointer;
             return probe?.snapshot === snapshot && probe.icon.isConnected && probe.matched &&
@@ -212,8 +215,8 @@
         }
         const removable = fields.bilibiliTagsCleared ? chips.filter(chip => !expected.includes(chip.name)) : chips;
         const extra = removable[0];
-        const missing = requested.filter(tag => !names.includes(choices[tag]?.name ?? tag));
-        if (extra || missing.length || names.length !== requested.length) delete fields.bilibiliTagsVerifiedAt;
+        const missing = requested.filter(tag => !skipped[tag] && !names.includes(choices[tag]?.name ?? tag));
+        if (extra || missing.length || names.length !== expected.length) delete fields.bilibiliTagsVerifiedAt;
         if (extra) {
             const previous = fields.bilibiliTagRemoval;
             if (previous?.snapshot === snapshot) {
@@ -258,13 +261,12 @@
         delete fields.bilibiliTagRemoval;
         if (matchesRequested) {
             fields.bilibiliTagsVerifiedAt ??= Date.now();
-            return Date.now() - fields.bilibiliTagsVerifiedAt >= 650 ? "bilibili-tags-ready" : "wait";
+            return Date.now() - fields.bilibiliTagsVerifiedAt >= 650 ? resolved() : "wait";
         }
         if (!missing.length) return "bilibili-tags-mismatch " + snapshot;
         if (!input || !visible(input) || !enabled(input)) return "wait";
         const name = missing[0];
         const doc = input.ownerDocument;
-        const win = doc.defaultView;
         if (!pending || pending.name !== name) {
             if (normalize(input.value)) return "bilibili-tags-review " + JSON.stringify(missing);
             input.focus();
@@ -277,8 +279,13 @@
             return "wait";
         }
         const elapsed = Date.now() - pending.at;
-        if (pending.committed) {
-            return elapsed < 2400 ? "wait" : "bilibili-tags-review " + JSON.stringify(missing);
+        if (pending.selection) {
+            if (elapsed < 2400) return "wait";
+            if (input.value && input.value !== name) return "bilibili-tags-review " + JSON.stringify(missing);
+            if (input.value === name) setBilibiliInput(input, "");
+            skipped[name] = topicMatching.skipped(name, [], "");
+            delete fields.bilibiliTag;
+            return "wait";
         }
         if (input.value !== name || doc.activeElement !== input) return "bilibili-tags-review " + JSON.stringify(missing);
         const rows = [...new Set([...topicMatching.linkedOptions(input),
@@ -286,25 +293,21 @@
         const candidates = rows.filter(row => visible(row) && enabled(row)).map(node => ({
             node, name: topicMatching.name(node.querySelector('[data-tag-name], .tag-name, .name')?.textContent ||
                 node.getAttribute("data-tag-name") || (node.innerText || "").split(/\r?\n/)[0]),
-            metrics: node.innerText, create: /新建|创建/.test(node.innerText)
+            metrics: node.innerText, create: topicMatching.isCreate(node.innerText)
         }));
         const selected = topicMatching.choose(name, candidates, {reserved: names.concat(expected.filter(tag => tag !== name))});
         const stable = topicMatching.ready(pending, candidates, elapsed);
         if (selected && stable && (selected.tier === 0 || elapsed >= 1350)) {
             pending.selection = selected;
-            pending.committed = true;
             pending.at = Date.now();
             selected.node.click();
             return "wait";
         }
-        if (elapsed < 1450) return "wait";
-        pending.committed = true;
-        pending.at = Date.now();
-        // A synthetic key event on the tag input invokes the editor without a native form submit.
-        for (const type of ["keydown", "keyup"]) {
-            if (doc.activeElement !== input || input.value !== name) break;
-            input.dispatchEvent(new win.KeyboardEvent(type, {key: "Enter", code: "Enter", keyCode: 13, bubbles: true, cancelable: true}));
-        }
+        const canOnlyCreate = candidates.some(item => item.create);
+        if (elapsed < (canOnlyCreate && stable ? 1500 : 2200)) return "wait";
+        setBilibiliInput(input, "");
+        skipped[name] = topicMatching.skipped(name, candidates, "");
+        delete fields.bilibiliTag;
         return "wait";
     }
 
@@ -465,12 +468,13 @@
             flow.phase = null;
             delete flow.search;
             delete flow.selected;
+            delete flow.createSeen;
         };
 
         const name = videoTopics[flow.index];
         if (!name) {
             if (flow.missing.length) {
-                const missing = flow.missing.filter(name => !attached().includes(actualName(name)));
+                const missing = flow.missing.filter(item => !attached().includes(actualName(item.name))).map(item => item.message);
                 delete fields.topicFlow;
                 if (missing.length) {
                     return "topics-missing " + JSON.stringify(missing);
@@ -614,15 +618,17 @@
         const candidates = isDouyin
             ? find('[class*="tag-hash-view-name"]').filter(visible).map(label => {
                 const node = label.parentElement?.parentElement || label;
-                return {node, name: topicMatching.name(label.textContent), metrics: node.innerText};
+                return {node, name: topicMatching.name(label.textContent), metrics: node.innerText,
+                    create: topicMatching.isCreate(node.innerText)};
             })
             : find("#creator-editor-topic-container .item").filter(visible).map(node => ({
                 node, name: topicMatching.name((node.querySelector(".name") || node.firstElementChild)?.textContent),
-                metrics: node.innerText, create: /新建话题|创建话题/.test(node.innerText)
+                metrics: node.innerText, create: topicMatching.isCreate(node.innerText)
             }));
         const search = flow.search ||= {query, attempt: 0};
         const reserved = attached().concat(videoTopics.filter(original => original !== name));
-        const selected = topicMatching.choose(name, candidates, {reserved});
+        flow.createSeen ||= topicMatching.offersCreation(name, candidates);
+        const selected = topicMatching.choose(name, candidates, {reserved, creationSeen: flow.createSeen});
         const stable = topicMatching.ready(search, candidates, elapsed);
         const fallbackReady = stable && elapsed >= 1500;
         const lowercase = "#" + name.toLowerCase();
@@ -633,7 +639,8 @@
             flow.phase = "selected";
             flow.at = Date.now();
             selected.node.click();
-        } else if ((retry && fallbackReady) || elapsed >= (isDouyin ? 5500 : 3000)) {
+        } else if ((retry && fallbackReady) || (fallbackReady && flow.createSeen && !selected) ||
+                   elapsed >= (isDouyin ? 5500 : 3000)) {
             if (!eraseTopicText(editor, flow.query)) throw Error("请在 Safari 核对尚未关联的话题 " + flow.query);
             if (retry || (!isDouyin && search.attempt < 2 && (search.attempt === 0 || search.query !== query))) {
                 flow.search = {query: retry ? lowercase : query, attempt: search.attempt + 1};
@@ -641,7 +648,7 @@
                 flow.phase = "xhs-retry";
                 flow.at = Date.now();
             } else {
-                flow.missing.push(name);
+                flow.missing.push({name, message: topicMatching.skipped(name, flow.createSeen ? [{create:true}] : candidates)});
                 advance();
             }
         }
@@ -1190,14 +1197,11 @@
     const fields = window[stateKey] ||= {token};
     const facebook = draft.platform === "facebook";
     const captionPicker = ["x", "tiktok", "instagram", "youtube", "facebook"].includes(draft.platform);
-    const captionPlan = captionPicker && draft.topics?.length ? captionTopics.plan(draft.body, draft.topics, facebook) : null;
+    const captionPlan = captionPicker && draft.topics?.length ? captionTopics.plan(draft.body, draft.topics, false) : null;
     const comparableBody = captionPlan ? captionTopics.compare : normalize;
     if (mode.startsWith("caption-topics")) {
         if (!captionPlan) return "caption-topics-ready";
         if (!editor) return "wait";
-        if (facebook && !editor.matches('[data-lexical-editor="true"]')) {
-            return "caption-topics-review " + JSON.stringify(draft.topics.map(name => "#" + name));
-        }
         const flow = fields.captionTopicFlow;
         const current = getText(editor);
         if (!flow && comparableBody(current) === comparableBody(draft.body)) return "caption-topics-ready";
@@ -1258,8 +1262,7 @@
     }
     delete fields.instagramFile;
     const expectedTitle = normalize(draft.title);
-    const bodyToWrite = captionPlan && (!facebook || editor.matches('[data-lexical-editor="true"]'))
-        ? captionPlan.initial : draft.body;
+    const bodyToWrite = captionPlan?.initial ?? draft.body;
     const expectedBody = comparableBody(bodyToWrite);
     const captionFlow = fields.captionTopicFlow;
     const matchesBody = text => text === expectedBody || (captionPlan && (
@@ -1396,7 +1399,7 @@
     }
 
     if (captionPlan && !captionFlow && comparableBody(getText(editor)) === expectedBody &&
-        (!facebook || editor.matches('[data-lexical-editor="true"]')) && saved !== "ready") {
+        saved !== "ready") {
         fields.captionTopicFlow = {};
         return "caption-topics-editable";
     }

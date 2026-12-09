@@ -36,6 +36,7 @@
   const show = message => { status.textContent = message; };
   let busy = false;
   const topicNotes = [];
+  const topicWarnings = [];
   close.onclick = () => { if (!busy) host.remove(); };
   host.addEventListener("focus-draft", () => {
     if (busy) return;
@@ -93,9 +94,10 @@
 
   function topicOptions() {
     return [...document.querySelectorAll("#creator-editor-topic-container .item")]
-      .filter(item => visible(item) && !/新建话题|创建话题/.test(item.innerText))
-      .map(item => ({item, name: item.querySelector(".name")?.textContent.trim().replace(/^#\s*/, ""), metrics: item.innerText}))
-      .filter(option => option.name);
+      .filter(visible)
+      .map(item => ({item, name: item.querySelector(".name")?.textContent.trim().replace(/^#\s*/, ""),
+        metrics: item.innerText, create: /新建话题|创建话题|create (?:a |new )?(?:topic|hashtag)/i.test(item.innerText)}))
+      .filter(option => option.name || option.create);
   }
 
   // The menu can be mounted outside the editor. Check now and on DOM updates.
@@ -200,6 +202,7 @@
       }
       show("正在查找 " + query);
       let alternatives = [];
+      let createSeen = false;
       let selected = null;
       let activeQuery = query;
       const matcher = typeof topicMatching === "undefined" ? null : topicMatching;
@@ -219,11 +222,13 @@
           if (confirmedInEditor()) return true;
           if (!editor.textContent.endsWith(activeQuery)) throw new Error("正文已变化，已暂停添加话题。");
           const options = topicOptions();
-          const names = options.map(option => option.name);
+          const names = options.filter(option => !option.create).map(option => option.name);
           if (JSON.stringify(names) !== JSON.stringify(before)) alternatives = [...new Set(names)].slice(0, 5);
-          if (!matcher) return options.find(option => option.name === tag)?.item;
+          createSeen ||= matcher ? matcher.offersCreation(tag, options) : options.some(option => option.create &&
+            (!option.name || option.name.toLowerCase() === tag.toLowerCase()));
+          if (!matcher) return options.find(option => !option.create && option.name === tag)?.item;
           const settled = matcher.ready(timing, options, Date.now() - since);
-          const choice = matcher.choose(tag, options, {near, reserved: anchors.map(topicName).concat(tags.filter(name => name !== tag))});
+          const choice = matcher.choose(tag, options, {near, creationSeen: createSeen, reserved: anchors.map(topicName).concat(tags.filter(name => name !== tag))});
           if (!settled || !choice || (choice.tier > 0 && Date.now() - since < 1300)) return false;
           selected = choice;
           return choice.item;
@@ -254,13 +259,15 @@
         confirmed.push("#" + (selected?.name ?? tag));
       } else {
         if (!clearQuery(editor, activeQuery)) throw new Error("未确认话题，请核对正文末尾的搜索词。");
-        missing.push(query);
-        if (offer) offerChoices(editor, tag, alternatives);
+        const warning = query + (createSeen ? "（平台仅提供新建）" : "（未确认已有话题）");
+        missing.push(warning);
+        if (automatic) topicWarnings.push(warning);
+        else if (offer) offerChoices(editor, tag, alternatives);
       }
     }
     editor.blur();
     const done = confirmed.length ? "已关联 " + confirmed.join("、") + "。" : "";
-    show(done + (missing.length ? "待选：" + missing.join("、") + "。可重试原话题、选择候选，或点网页的「话题」搜索。" : "请核对后手动发布。"));
+    show(done + (missing.length ? "已跳过 " + missing.join("、") + "。" : "请核对后手动发布。"));
     return !missing.length;
   }
 
@@ -359,7 +366,7 @@
     show("正在准备小红书图文…");
     fillProject(automatic.draft).then(() => {
       if (!onPublishPage() || previews() !== (automatic.draft.images?.length ?? 2)) throw new Error("请在 Safari 核对图片预览数量。");
-      automatic.finish(true, status.textContent, topicNotes);
+      automatic.finish(true, status.textContent, topicNotes, topicWarnings);
     }).catch(error => {
       show(error.message);
       automatic.finish(false, error.message);

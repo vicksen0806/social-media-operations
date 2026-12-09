@@ -248,8 +248,8 @@ struct VideoDraft: Encodable, Sendable {
         encoder.outputFormatting = .sortedKeys
         var hash = SHA256()
         hash.update(data: try encoder.encode(draft))
-        if platform == .facebook && editorTopics?.isEmpty == false {
-            hash.update(data: Data("facebook-sequential-topics-v2".utf8))
+        if editorTopics?.isEmpty == false {
+            hash.update(data: Data("existing-topics-only".utf8))
         }
         hash.update(data: Data(String(values.contentModificationDate?.timeIntervalSince1970 ?? 0).utf8))
         if platform == .youtube {

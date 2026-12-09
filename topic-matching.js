@@ -42,11 +42,12 @@ const topicMatching = (() => {
         return {value, views, label: match[0].trim().replace(/^[^\d]+/, "")};
     }
 
-    function choose(requested, candidates, {near = true, reserved = []} = {}) {
+    function choose(requested, candidates, {near = true, reserved = [], creationSeen = false} = {}) {
+        const maxTier = !near ? 0 : creationSeen || offersCreation(requested, candidates) ? 1 : 2;
         const used = new Set(reserved.map(folded));
         const ranked = candidates.filter(item => item.name && !item.create && !used.has(folded(item.name)))
             .map(item => ({...item, tier: tier(requested, item.name), count: popularity(item.metrics, item.name)}))
-            .filter(item => item.tier <= (near ? 2 : 0));
+            .filter(item => item.tier <= maxTier);
         const bestTier = Math.min(...ranked.map(item => item.tier));
         const eligible = ranked.filter(item => item.tier === bestTier);
         const views = eligible.some(item => item.count?.views);
@@ -69,14 +70,28 @@ const topicMatching = (() => {
             (selected.count ? "（" + selected.count.label + "）" : "");
     }
 
+    function isCreate(text) {
+        return /新建(?:话题|标签)|创建(?:话题|标签)|(?:create (?:a |new )?|add new )(?:topic|hashtag|tag)/i.test(text || "");
+    }
+
+    function offersCreation(requested, candidates) {
+        return candidates.some(item => item.create &&
+            (!item.name || isCreate(item.name) || folded(item.name) === folded(requested)));
+    }
+
+    function skipped(requested, candidates, prefix = "#") {
+        return prefix + name(requested) + (offersCreation(requested, candidates) ? "（平台仅提供新建）" : (prefix ? "（未确认已有话题）" : "（未确认已有标签）"));
+    }
+
     function candidates(rows, {visible, enabled, control = row => row, label} = {}) {
         return rows.filter(row => visible(row) && enabled(row)).map(row => {
             const text = row.innerText || row.textContent || "";
             const raw = label?.(row) || text.split(/\r?\n/)[0];
             const match = raw.trim().match(/^[#＃]([\p{L}\p{M}\p{N}_\p{Cf}]+)/u);
+            const create = isCreate(text);
+            if (create) return {name: match?.[1], metrics: text, create};
             const node = match && control(row);
-            return node && {node, name: match[1], metrics: text,
-                create: /新建话题|创建话题|create (?:new )?(?:topic|hashtag)/i.test(text)};
+            return node && {node, name: match[1], metrics: text, create};
         }).filter(Boolean);
     }
 
@@ -87,5 +102,5 @@ const topicMatching = (() => {
         return lists.flatMap(list => [...(list?.querySelectorAll('[role="option"]') || [])]);
     }
 
-    return {name, folded, tier, choose, ready, receipt, popularity, candidates, linkedOptions};
+    return {name, folded, tier, choose, ready, receipt, popularity, candidates, linkedOptions, isCreate, offersCreation, skipped};
 })();

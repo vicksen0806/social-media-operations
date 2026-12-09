@@ -104,14 +104,18 @@ function fillSafari(argv) {
         }
         operation = "启动网页填稿";
         const started = evaluate("const job = window[key]; const draft = JSON.parse(job.chunks.join('')); delete job.chunks;" +
-            "job.state = 'running'; const contentWorkflowsAuto = {draft, finish(ok, message, notes) {job.message=message;job.notes=notes;job.state=ok?'done':'error';}};" +
+            "job.state = 'running'; const contentWorkflowsAuto = {draft, finish(ok, message, notes, warnings) {job.message=message;job.notes=notes;job.warnings=warnings;job.state=ok?'done':'error';}};" +
             script + "\nreturn 'started'");
         if (started !== "started") throw Error("未能启动自动填稿。");
     }
     operation = "核对编辑器结果";
     for (let n = 0; n < 750; n++) {
-        const result = JSON.parse(evaluate("return JSON.stringify({state:window[key]?.state, message:window[key]?.message, notes:window[key]?.notes})"));
-        if (result.state === "done") return [fillSchedule(JSON.parse(readUTF8(payloadPath)).schedule), ...(result.notes || [])].join("\n");
+        const result = JSON.parse(evaluate("return JSON.stringify({state:window[key]?.state, message:window[key]?.message, notes:window[key]?.notes, warnings:window[key]?.warnings})"));
+        if (result.state === "done") {
+            const status = fillSchedule(JSON.parse(readUTF8(payloadPath)).schedule);
+            if (result.warnings?.length) throw Error("草稿已带入。已跳过 " + result.warnings.join("、") + "。");
+            return [status, ...(result.notes || [])].join("\n");
+        }
         if (result.state === "error") throw Error(result.message || "编辑器未确认填稿。");
         if (result.state !== "running") throw Error("Safari 编辑页已刷新，请检查后重试。");
         delay(0.4);

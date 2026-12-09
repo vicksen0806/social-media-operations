@@ -22,7 +22,9 @@
             const result = captionTopics.step(field, plan, flow, body, {platform: "x", visible,
                 enabled: node => !node.matches(':disabled,[aria-disabled="true"]')});
             if (result === "wait") return "pending";
-            if (result !== "caption-topics-ready") throw Error("请在 Safari 核对 X 草稿的话题与正文。");
+            if (result !== "caption-topics-ready" && !result.startsWith("caption-topics-review ")) {
+                throw Error("请在 Safari 核对 X 草稿的话题与正文。");
+            }
         } else if (body && body!==normalize(draft.body)) throw Error("X 草稿正文和项目不同，请在网页核对。");
         if (photos.length===draft.count && !busy && submit && !submit.disabled && submit.getAttribute('aria-disabled')!=='true') return "ready";
         return "pending";
