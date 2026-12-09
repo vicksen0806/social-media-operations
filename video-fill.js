@@ -56,6 +56,11 @@
         return overseas.youtubeVisibility(fields.youtubePublish ||= {}, draft.youtubeMadeForKids, true);
     }
     if (mode === "manual-post-ready") return overseas?.manualPost() ? "available" : "wait";
+    if (mode === "facebook-handoff-ready") {
+        return draft.platform === "facebook" && saved === "transferring" &&
+            document.visibilityState === "visible" && document.hasFocus() &&
+            overseas.facebookComposer(["create reel"]) ? "available" : "wait";
+    }
     if (mode === "facebook-upload-started") {
         return draft.platform === "facebook" && (overseas.facebookPreviewReady() ||
             overseas.facebookComposer(["edit reel", "reel settings"])) ? "available" : "wait";

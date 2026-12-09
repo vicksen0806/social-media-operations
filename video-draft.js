@@ -162,7 +162,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
         if (!tab) throw Error("找不到新打开的投稿标签页，请在 " + profile + " 检查平台登录和投稿页。");
     }
     if (presentation === "foreground") {
-        waitFor(() => withForeground(() => true, {opening: true}) === true, 6500, 0.12);
+        waitFor(() => withForeground(() => true, {opening: true}) === true, 12000, 0.12);
         checkStop();
     }
     if (claimAfterNavigation && ifPresent(() => tab.url()) === url) {
@@ -329,7 +329,30 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                 checkStop();
                 showStage("交给平台上传视频");
                 if (Number(file.readDataOfLength(1).length)) throw Error("原视频大小有变化，请重新选择。");
-                let submitted = ifPresent(() => step(win, tab, "upload"));
+                const handOff = () => ifPresent(() => step(win, tab, "upload"));
+                let submitted;
+                if (facebook) {
+                    // Safari needs an active renderer when Facebook receives the drop.
+                    // Release the foreground as soon as the preview starts, while all uploads continue.
+                    const handoff = waitFor(() => {
+                        const result = withForeground(() => {
+                            if (!waitFor(() => poll("facebook-handoff-ready") === "available", 3500)) {
+                                throw Error("Facebook 投稿页未能取得焦点，请核对 Safari 后重试。");
+                            }
+                            const receipt = handOff();
+                            if (receipt === "submitted") {
+                                waitFor(() => poll("facebook-upload-started") === "available", 5000);
+                            }
+                            return {receipt};
+                        }, {temporary: true});
+                        return result === "foreground-busy" ? undefined : result;
+                    }, 12000);
+                    checkStop();
+                    if (!handoff) throw Error("Safari 暂时无法切到 Facebook 上传控件，请重试该平台。");
+                    submitted = handoff.receipt;
+                } else {
+                    submitted = handOff();
+                }
                 if (submitted === undefined) {
                     // Douyin can navigate while Safari is returning the upload response.
                     // Check the page's saved state without dispatching another upload.
@@ -355,10 +378,8 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
         const deadline = Date.now() + 900000;
         let overseasCoverTried = false;
         let instagramFocused = false;
-        let facebookFocused = false;
         let facebookTopicsChecked = false;
         let facebookTopicWarning = null;
-        const facebookWakeAt = Date.now() + 4500;
         const earlyTasks = draft.platform === "x" || overseas ? [] : [
             ...(draft.topics?.length && draft.platform !== "bilibili" ? [["topics-available", addTopics]] : []),
             ...(draft.platform === "bilibili" ? [["category-available", setBilibiliCategory]] : []),
@@ -377,14 +398,6 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
             if (youtube && poll("youtube-review-resume") === "available") {
                 const needsCoverReview = covers.length > 0 && poll("cover-finish") !== "confirmed";
                 return finishDraft("ready", false, {needsCoverReview}, deadline);
-            }
-            if (facebook && !facebookFocused && Date.now() >= facebookWakeAt) {
-                if (poll("facebook-upload-started") === "available") facebookFocused = true;
-                else withForeground(() => {
-                    facebookFocused = true;
-                    // Wake the existing upload and preview. Do not dispatch a second video.
-                    waitFor(() => poll("facebook-upload-started") === "available", 2500);
-                }, {temporary: true});
             }
             if (overseas && covers.length && !overseasCoverTried &&
                 (!facebook || !draft.topics?.length || facebookTopicsChecked) &&
