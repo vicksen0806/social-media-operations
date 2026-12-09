@@ -174,6 +174,11 @@
     }
 
     const facebookTopicNode = 'span[data-lexical-text="true"][spellcheck="false"], a[href*="/hashtag/"]';
+    function facebookTopicReceipt(editor, plan) {
+        const native = new Set(all(editor, facebookTopicNode).map(node => normalize(node.textContent).toLowerCase()));
+        const missing = plan.steps.map(step => step.tag).filter(tag => !native.has(tag));
+        return missing.length ? "facebook-topics-review " + JSON.stringify(missing) : "facebook-topics-ready";
+    }
     function replaceFacebookCaption(editor, value) {
         const doc = editor.ownerDocument;
         editor.focus();
@@ -209,16 +214,14 @@
         const compare = comparableFacebookCaption;
         const actual = compare(text);
         const native = new Set(all(editor, facebookTopicNode).map(node => normalize(node.textContent).toLowerCase()));
-        const receipt = () => {
-            editor.blur();
-            const missing = plan.steps.map(step => step.tag).filter(tag => !native.has(tag));
-            return missing.length ? "facebook-topics-review " + JSON.stringify(missing) : "facebook-topics-ready";
-        };
         const index = flow.index ||= 0;
         const step = plan.steps[index];
         const previous = index ? plan.steps[index - 1].expected : plan.lead;
         if (!step) {
-            if (actual === compare(plan.body)) return receipt();
+            if (actual === compare(plan.body)) {
+                if (editor.ownerDocument.activeElement === editor) editor.blur();
+                return facebookTopicReceipt(editor, plan);
+            }
             if (actual !== compare(previous)) return "facebook-topics-copy-changed";
             if (flow.tailWritten) return "wait";
             flow.tailWritten = appendFacebookCaption(editor, plan.tail);
@@ -454,6 +457,6 @@
         return dialog && button(dialog, ["save", "apply", "done", "confirm", "保存", "应用", "完成", "确认"]);
     }
 
-    return {configuration, openComposer, advance, advanceControls, manualPost, youtubeVisibility, facebookComposer, facebookPreviewReady, facebookDropTarget, facebookCaptionPlan, comparableFacebookCaption, facebookTopics, instagramReviewReady, instagramIntake, dropInstagramVideo,
+    return {configuration, openComposer, advance, advanceControls, manualPost, youtubeVisibility, facebookComposer, facebookPreviewReady, facebookDropTarget, facebookCaptionPlan, comparableFacebookCaption, facebookTopics, facebookTopicReceipt, instagramReviewReady, instagramIntake, dropInstagramVideo,
         coverInput, coverControl, coverPreview, coverConfirm, coverMatches, tiktokCoverDialog, tiktokCoverImage, tiktokUploadReady};
 }

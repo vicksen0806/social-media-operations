@@ -40,6 +40,11 @@
     const enabled = node => !node.matches(':disabled, [aria-disabled="true"], .disabled, .semi-button-disabled');
     const overseas = typeof overseasControls === "function" ?
         overseasControls({platform: draft.platform, visible, enabled, normalize}) : null;
+    if (mode === "probe-reusable") {
+        // A Reel URL can outlive the composer after it has been closed.
+        return overseas?.facebookComposer(["create reel", "edit reel", "reel settings", "edit thumbnail"])
+            ? "owned" : "other";
+    }
     if (["schedule", "schedule-available"].includes(mode) &&
         ["submitted", "ready"].includes(saved) && typeof nativeSchedule === "function") {
         return nativeSchedule(draft.platform, draft.schedule, mode === "schedule-available", youtube ?
@@ -1125,7 +1130,7 @@
     }
 
     const verifyPassively = mode === "verify-passive";
-    if ((!verifyPassively && !["verify", "copy-diagnostics", "facebook-topics"].includes(mode)) || !submitted) return "wait";
+    if ((!verifyPassively && !["verify", "copy-diagnostics", "facebook-topics", "facebook-topics-readback"].includes(mode)) || !submitted) return "wait";
     const title = spec.title && (draft.platform === "bilibili" && one('input[placeholder="请输入稿件标题"]') || one(spec.title));
     const editor = draft.platform === "facebook"
         ? overseas.facebookComposer(["reel settings"]) && one(spec.body + ', [contenteditable="true"][aria-label*="Reel description" i]')
@@ -1135,6 +1140,11 @@
     const facebookCaption = facebook && draft.topics?.length && editor?.matches('[data-lexical-editor="true"]')
         ? overseas.facebookCaptionPlan(draft.body) : null;
     const comparableBody = facebook ? overseas.comparableFacebookCaption : normalize;
+    if (mode === "facebook-topics-readback") {
+        if (!facebookCaption || !overseas.manualPost()) return "wait";
+        if (comparableBody(getText(editor)) !== comparableBody(draft.body)) return "facebook-topics-copy-changed";
+        return overseas.facebookTopicReceipt(editor, facebookCaption);
+    }
     if (mode === "facebook-topics") {
         if (!facebook || !editor) return "wait";
         if (!facebookCaption) return "facebook-topics-review " + JSON.stringify(draft.topics.map(name => "#" + name));

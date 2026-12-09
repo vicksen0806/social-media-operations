@@ -136,19 +136,20 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
         return result;
     }
 
-    function findDraft(window) {
+    function findDraft(window, checkReusable = false) {
         if (!window || !ifPresent(() => window.name().startsWith(profile + " — "))) return;
         const exact = ifPresent(() => window.tabs.whose({url})())?.[0];
         if (exact) return exact;
+        const probe = facebook && checkReusable ? "probe-reusable" : "probe";
         return (ifPresent(() => window.tabs()) || []).find(item => ifPresent(() =>
-            onComposer(item.url() || "") && step(window, item, "probe") === "owned"
+            onComposer(item.url() || "") && step(window, item, probe) === "owned"
         ));
     }
 
     showStage("定位 Safari 投稿标签页");
     let win = windows[0], tab;
     for (const candidate of windows) {
-        const match = findDraft(candidate);
+        const match = findDraft(candidate, true);
         if (match) { win = candidate; tab = match; break; }
     }
     let canClose = !tab;
@@ -435,6 +436,13 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                             uploadCovers();
                         }
                     }
+                    if (facebook && draft.topics?.length && !topicWarning) {
+                        try { addFacebookTopics(true); }
+                        catch (error) {
+                            checkStop();
+                            topicWarning = error.message;
+                        }
+                    }
                     if (draft.platform === "bilibili") setBilibiliCategory();
                     try {
                         if (draft.platform === "bilibili" && draft.topics) topicWarning = addBilibiliTags();
@@ -562,15 +570,17 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
         if (!confirmed) throw Error("草稿已带入，请在 Safari 检查「分区」是否为「知识」。");
     }
 
-    function addFacebookTopics() {
+    function addFacebookTopics(readback = false) {
         showStage("确认 Facebook 原生话题");
+        const mode = readback ? "facebook-topics-readback" : "facebook-topics";
         const result = waitFor(() => {
             checkStop();
-            const response = poll("facebook-topics");
+            const response = poll(mode);
             return typeof response === "string" && response.startsWith("facebook-topics-") ? response : undefined;
-        }, Math.min(19000 + draft.topics.length * 5500, 90000), 0.2);
+        }, readback ? 5000 : Math.min(19000 + draft.topics.length * 5500, 90000), 0.2);
         checkStop();
         if (result === "facebook-topics-ready") return;
+        if (readback && !result) throw Error("Facebook 投稿确认页未就绪，请在 Safari 核对。");
         if (result === "facebook-topics-copy-changed") {
             throw Error("Facebook 编辑器改动了配文，请在 Safari 核对正文和话题。");
         }
