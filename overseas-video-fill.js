@@ -198,6 +198,8 @@
         const walker = doc.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
         let last;
         while (walker.nextNode()) last = walker.currentNode;
+        // Selecting a native suggestion can leave its own trailing space.
+        if (value.startsWith(" ") && /[^\S\r\n]$/.test(last?.textContent || "")) value = value.slice(1);
         const range = doc.createRange();
         const lastTopic = last?.parentElement.closest(facebookTopicNode);
         if (lastTopic) range.setStartAfter(lastTopic);

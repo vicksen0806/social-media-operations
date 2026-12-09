@@ -29,7 +29,13 @@ struct PublicationTopics: Sendable {
     }
 
     static func routed(_ inputs: [VideoDraftPlatform: String], to platform: VideoDraftPlatform) throws -> [String]? {
-        let names = try PublicationTopics(inputs[platform, default: ""]).names
+        let input = inputs[platform, default: ""]
+        // A hash between valid name characters also separates topics in the dedicated field.
+        let separated = platform.isOverseas ? input.replacingOccurrences(
+            of: #"(?<=[\p{L}\p{M}\p{N}_])[#＃](?=[\p{L}\p{M}\p{N}_])"#,
+            with: " #", options: .regularExpression
+        ) : input
+        let names = try PublicationTopics(separated).names
         if platform == .bilibili, names.count > 10 { throw DistributionError.message("B 站最多添加 10 个标签。") }
         guard !names.isEmpty else { return platform == .bilibili ? [] : nil }
         return platform == .douyin ? Array(names.prefix(5)) : names
@@ -40,11 +46,19 @@ struct PublicationTopics: Sendable {
         var seen = Set<String>()
         var result = ""
         var end = source.startIndex
+        var afterTopic = false
         for (range, name) in hashtags(in: source) {
             let key = name.lowercased()
-            result += source[end..<range.lowerBound]
+            let separator = source[end..<range.lowerBound]
+            let adjacent = afterTopic && separator.allSatisfy { $0.isWhitespace || ",，、".contains($0) }
+            if !adjacent {
+                result += separator
+                afterTopic = false
+            }
             if seen.insert(key).inserted {
+                if adjacent { result += " " }
                 result += "#" + key
+                afterTopic = true
             }
             end = range.upperBound
         }
