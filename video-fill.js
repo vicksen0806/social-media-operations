@@ -275,23 +275,24 @@
             if (normalize(input.value)) return "bilibili-tags-review " + JSON.stringify(missing);
             input.focus();
             if (doc.activeElement !== input) return "wait";
-            setBilibiliInput(input, name);
-            if (!input.isConnected || doc.activeElement !== input || input.value !== name) {
+            const query = topicMatching.searchName(name);
+            setBilibiliInput(input, query);
+            if (!input.isConnected || doc.activeElement !== input || input.value !== query) {
                 return "bilibili-tags-review " + JSON.stringify(missing);
             }
-            fields.bilibiliTag = {name, at: Date.now()};
+            fields.bilibiliTag = {name, query, at: Date.now()};
             return "wait";
         }
         const elapsed = Date.now() - pending.at;
         if (pending.selection) {
             if (elapsed < 2400) return "wait";
-            if (input.value && input.value !== name) return "bilibili-tags-review " + JSON.stringify(missing);
-            if (input.value === name) setBilibiliInput(input, "");
+            if (input.value && input.value !== pending.query) return "bilibili-tags-review " + JSON.stringify(missing);
+            if (input.value === pending.query) setBilibiliInput(input, "");
             skipped[name] = topicMatching.skipped(name, [], "");
             delete fields.bilibiliTag;
             return "wait";
         }
-        if (input.value !== name || doc.activeElement !== input) return "bilibili-tags-review " + JSON.stringify(missing);
+        if (input.value !== pending.query || doc.activeElement !== input) return "bilibili-tags-review " + JSON.stringify(missing);
         const rows = [...new Set([...topicMatching.linkedOptions(input),
             ...box.querySelectorAll('.tag-suggestion [role="option"], .tag-suggestion-item, .tag-dropdown [role="option"], .recommend-tag-item')])];
         const candidates = rows.filter(row => visible(row) && enabled(row)).map(node => ({
@@ -307,10 +308,15 @@
             selected.node.click();
             return "wait";
         }
-        const canOnlyCreate = candidates.some(item => item.create);
-        if (elapsed < (canOnlyCreate && stable ? 1500 : 2200)) return "wait";
+        pending.create ||= topicMatching.offersCreation(name, candidates);
+        if (elapsed < (pending.create && stable ? 1500 : 2200)) return "wait";
+        if (!selected && pending.query !== name) {
+            setBilibiliInput(input, name);
+            fields.bilibiliTag = {name, query: name, at: Date.now(), create: pending.create};
+            return "wait";
+        }
         setBilibiliInput(input, "");
-        skipped[name] = topicMatching.skipped(name, candidates, "");
+        skipped[name] = topicMatching.skipped(name, pending.create ? [{create:true}] : candidates, "");
         delete fields.bilibiliTag;
         return "wait";
     }
@@ -471,6 +477,7 @@
             flow.query = null;
             flow.phase = null;
             delete flow.search;
+            delete flow.retryQuery;
             delete flow.selected;
             delete flow.createSeen;
         };
@@ -498,6 +505,8 @@
             return "topics-working";
         }
         const query = "#" + name;
+        const preferredQuery = "#" + topicMatching.searchName(name);
+        const fullQuery = flow.retryQuery || preferredQuery;
         const expectedBody = normalize(draft.body);
         if (isDouyin && ["hash", "search", "selected"].includes(flow.phase) &&
             editorTextWithoutTopics(editor, null) === expectedBody && Date.now() - flow.at > 5000) {
@@ -580,18 +589,18 @@
                 if (Date.now() - flow.at > 4000) throw Error("网站未生成话题搜索框，请在 Safari 核对。");
                 return "topics-working";
             }
-            flow.query = query;
+            flow.query = fullQuery;
+            const word = fullQuery.slice(1);
             if (isDouyin) {
                 const withHash = editorTextWithoutTopics(editor, null);
                 if (normalize(withHash.slice(0, -1)) !== expectedBody || !withHash.endsWith("#")) {
                     throw Error("抖音未在正文末尾生成单个话题标记，请在 Safari 核对。");
                 }
-                const prefix = Array.from(name).slice(0, 2).join("");
+                const prefix = Array.from(word).slice(0, 2).join("");
                 if (!insert(prefix)) throw Error("抖音未接收话题搜索词 " + query);
                 flow.query = "#" + prefix;
             } else {
-                const chars = Array.from(name);
-                const prefix = /^[a-z]/i.test(name) ? name : chars.slice(0, 2).join("");
+                const prefix = /[a-zａ-ｚ]/i.test(word) ? word : Array.from(word).slice(0, 2).join("");
                 focus();
                 if (!insert(prefix)) throw Error("小红书未接收话题搜索词 " + query);
                 flow.query = "#" + prefix;
@@ -609,13 +618,13 @@
             return "topics-working";
         }
         const elapsed = Date.now() - flow.at;
-        if (flow.query !== query && !flow.search) {
+        if (flow.query !== fullQuery && !flow.search) {
             if (elapsed < 1250) return "topics-working";
             if (!isDouyin) focus();
-            if (!insert(query.slice(flow.query.length))) {
+            if (!insert(fullQuery.slice(flow.query.length))) {
                 throw Error("网站未接收完整话题搜索词 " + query);
             }
-            flow.query = query;
+            flow.query = fullQuery;
             flow.at = Date.now();
             return "topics-working";
         }
@@ -629,25 +638,28 @@
                 node, name: topicMatching.name((node.querySelector(".name") || node.firstElementChild)?.textContent),
                 metrics: node.innerText, create: topicMatching.isCreate(node.innerText)
             }));
-        const search = flow.search ||= {query, attempt: 0};
+        const search = flow.search ||= {};
         const reserved = attached().concat(videoTopics.filter(original => original !== name));
         flow.createSeen ||= topicMatching.offersCreation(name, candidates);
         const selected = topicMatching.choose(name, candidates, {reserved});
         const stable = topicMatching.ready(search, candidates, elapsed);
         const fallbackReady = stable && elapsed >= 1500;
-        const lowercase = "#" + name.toLowerCase();
-        const retry = !isDouyin && search.attempt === 0 && lowercase !== query &&
-            /^[a-z]/i.test(name) && (!selected || selected.tier > 0);
-        if (selected && stable && (selected.tier === 0 || (fallbackReady && !retry))) {
+        const retry = !flow.retryQuery && preferredQuery !== query && !selected;
+        if (selected && stable && (selected.tier === 0 || fallbackReady)) {
             flow.selected = selected;
             flow.phase = "selected";
             flow.at = Date.now();
             selected.node.click();
-        } else if ((retry && fallbackReady) || (fallbackReady && flow.createSeen && !selected) ||
-                   elapsed >= (isDouyin ? 5500 : 3000)) {
+        } else if (fallbackReady && flow.createSeen && !selected || elapsed >= (isDouyin ? 5500 : 3000)) {
             if (!eraseTopicText(editor, flow.query)) throw Error("请在 Safari 核对尚未关联的话题 " + flow.query);
-            if (retry || (!isDouyin && search.attempt < 2 && (search.attempt === 0 || search.query !== query))) {
-                flow.search = {query: retry ? lowercase : query, attempt: search.attempt + 1};
+            if (retry && isDouyin) {
+                flow.retryQuery = query;
+                delete flow.search;
+                flow.query = null;
+                flow.phase = null;
+            } else if (retry || (!isDouyin && !flow.retryQuery && !selected)) {
+                flow.retryQuery = query;
+                flow.search = {query};
                 flow.query = null;
                 flow.phase = "xhs-retry";
                 flow.at = Date.now();

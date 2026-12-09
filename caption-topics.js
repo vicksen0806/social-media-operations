@@ -13,11 +13,12 @@ const captionTopics = (() => {
         let offset = lead.length;
         const steps = matches.map(match => {
             const end = match.index + match[0].length;
-            const step = {name: topicMatching.name(match[0]), prefix: body.slice(offset, match.index), tag: match[0]};
+            const step = {name: topicMatching.name(match[0]), prefix: body.slice(offset, match.index),
+                tag: match[0], query: "#" + topicMatching.searchName(match[0])};
             offset = end;
             return step;
         });
-        return {lead, initial: lead + steps[0].prefix + steps[0].tag, steps, tail: body.slice(offset), body};
+        return {lead, initial: lead + steps[0].prefix + steps[0].query, steps, tail: body.slice(offset), body};
     }
 
     function options(editor, platform, visible, enabled) {
@@ -122,9 +123,9 @@ const captionTopics = (() => {
             const firstAlreadyTyped = flow.index === 0 && actual === compare(plan.initial);
             if (!firstAlreadyTyped) {
                 if (actual !== compare(flow.expected)) return "caption-topics-copy-changed";
-                if (!edit(editor, next.prefix + next.tag)) return "wait";
+                if (!edit(editor, next.prefix + next.query)) return "wait";
             }
-            flow.pending = {prefix, original, query: next.tag, at: Date.now()};
+            flow.pending = {prefix, original, query: next.query, at: Date.now()};
             return "wait";
         }
         const pending = flow.pending;
@@ -177,11 +178,17 @@ const captionTopics = (() => {
             candidate.node.click();
             return "wait";
         }
-        if (!candidate && pending.create && stable && elapsed >= 1450) return skip();
-        if (elapsed < (facebook ? 3200 : 1750)) return "wait";
+        const lookupEnded = pending.create && stable && elapsed >= 1450 || elapsed >= (facebook ? 3200 : 1750);
+        if (!lookupEnded) return "wait";
+        if (!candidate && !pending.originalRetried && next.query !== next.tag &&
+            edit(editor, next.tag, pending.query)) {
+            flow.pending = {...pending, query: next.tag, originalRetried: true, at: now};
+            return "wait";
+        }
+        if (pending.create && !candidate) return skip();
         // Probing a shorter query is useful where the picker visibly limits its result list.
         if (facebook && !pending.retried && /^[a-z]{5,}$/i.test(next.name) && rows.length) {
-            const shorter = next.tag.slice(0, -1);
+            const shorter = next.query.slice(0, -1);
             if (edit(editor, shorter, pending.query)) {
                 flow.pending = {...pending, query: shorter, retried: true, at: now};
                 return "wait";
@@ -203,7 +210,7 @@ const captionTopics = (() => {
             if (!edit(editor, tail, pending.query)) return "wait";
         } else if (!pending && index === 0 && actual === compare(plan.initial)) {
             const tail = remaining.slice(1).map(step => step.prefix).join("") + plan.tail;
-            if (!edit(editor, tail, remaining[0].tag)) return "wait";
+            if (!edit(editor, tail, remaining[0].query)) return "wait";
         } else if (actual === compare(prefix)) {
             const tail = remaining.map(step => step.prefix).join("") + plan.tail;
             if (tail && !edit(editor, tail)) return "wait";

@@ -43,7 +43,7 @@ struct PublicationTopics: Sendable {
         let names = try PublicationTopics(separated).names
         guard platform.isOverseas else { return names }
         var seen = Set<String>()
-        return names.map { $0.lowercased() }.filter { seen.insert($0).inserted }
+        return names.filter { seen.insert($0.lowercased()).inserted }
     }
 
     static func normalizedInput(_ input: String, for platform: VideoDraftPlatform) throws -> String {
@@ -67,7 +67,7 @@ struct PublicationTopics: Sendable {
             }
             if seen.insert(key).inserted {
                 if adjacent { result += " " }
-                result += "#" + key
+                result += "#" + name
                 afterTopic = true
             }
             end = range.upperBound

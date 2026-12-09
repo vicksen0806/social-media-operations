@@ -1,5 +1,6 @@
 const topicMatching = (() => {
     const name = value => (value || "").trim().replace(/^[#＃][ \t]*/, "");
+    const searchName = value => name(value).replace(/[A-ZＡ-Ｚ]/g, letter => letter.toLowerCase());
     const folded = value => name(value).normalize("NFC")
         .replace(/[\u00ad\u200b-\u200f\u202a-\u202e\u2060\ufeff]/g, "")
         .replace(/[Ａ-Ｚａ-ｚ０-９＿]/g, char => String.fromCharCode(char.charCodeAt(0) - 0xfee0))
@@ -66,7 +67,7 @@ const topicMatching = (() => {
 
     function receipt(requested, selected, prefix = "#") {
         return requested === selected.name ? null :
-            "无完全同名，已用推荐 " + prefix + requested + " → " + prefix + selected.name +
+            (selected.tier === 0 ? "平台显示名称已调整 " : "无完全同名，已用推荐 ") + prefix + requested + " → " + prefix + selected.name +
             (selected.count ? "（" + selected.count.label + "）" : "");
     }
 
@@ -103,5 +104,5 @@ const topicMatching = (() => {
         return lists.flatMap(list => [...(list?.querySelectorAll('[role="option"]') || [])]);
     }
 
-    return {name, folded, tier, choose, ready, receipt, popularity, candidates, linkedOptions, isCreate, offersCreation, skipped};
+    return {name, searchName, folded, tier, choose, ready, receipt, popularity, candidates, linkedOptions, isCreate, offersCreation, skipped};
 })();

@@ -249,7 +249,7 @@ struct VideoDraft: Encodable, Sendable {
         var hash = SHA256()
         hash.update(data: try encoder.encode(draft))
         if editorTopics?.isEmpty == false {
-            hash.update(data: Data("existing-topic-recommendations".utf8))
+            hash.update(data: Data("existing-topic-recommendations-lowercase".utf8))
         }
         if let beta = Bundle.main.object(forInfoDictionaryKey: "StudioBetaNumber") as? String {
             hash.update(data: Data(("safari-video-beta-" + beta).utf8))

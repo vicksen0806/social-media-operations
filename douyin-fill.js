@@ -51,6 +51,7 @@
         state.choices ||= [];
         state.notes ||= [];
         state.warnings ||= [];
+        state.query ??= tags[state.index];
     }
     if (!state) {
         const previous = window.__cwDyTopicReceipt;
@@ -83,6 +84,8 @@
             return "READY";
         }
         focusEnd();
+        state.query = "#" + topicMatching.searchName(tag);
+        state.createSeen = false;
         advance("toolbar");
         return "CHECK";
     }
@@ -95,28 +98,34 @@
     } else if (state.phase==="hash") {
         if (body()!==normalize(expected(state.index)+" #")) return "WAIT";
         focusEnd();
-        paste(tag.slice(1));
+        paste(state.query.slice(1));
         advance("search");
     } else if (state.phase==="search") {
-        if (body()!==expected(state.index+1)) return "WAIT";
+        if (body()!==normalize(expected(state.index) + " " + state.query)) return "WAIT";
         const candidates = [...document.querySelectorAll('[class*="tag-hash-view-name"]')].filter(visible).map(label => {
             const node = label.parentElement?.parentElement || label;
             return {node, name: topicMatching.name(label.textContent), metrics: node.innerText, create: topicMatching.isCreate(node.innerText)};
         });
         const reserved = state.choices.filter(Boolean).concat(tags.filter(name => name !== tag));
         const selected = topicMatching.choose(tag, candidates, {reserved});
+        state.createSeen ||= topicMatching.offersCreation(tag, candidates);
         if (selected && topicMatching.ready(state, candidates, Date.now() - state.at) &&
             (selected.tier === 0 || waited(1400))) {
             state.selected = selected;
             state.choices[state.index] = "#" + selected.name;
             selected.node.click();
             advance("selected");
-        } else if (waited(3000) || (waited(1500) && candidates.some(item => item.create) && !selected)) {
-            if (!clearProbe(tag)) throw Error("请在 Safari 清除未关联的话题 " + tag + "。");
-            state.choices[state.index] = "";
-            state.warnings.push(topicMatching.skipped(tag, candidates));
-            state.index++;
-            advance("body");
+        } else if (waited(3000) || (waited(1500) && state.createSeen && !selected)) {
+            if (!clearProbe(state.query)) throw Error("请在 Safari 清除未关联的话题 " + state.query + "。");
+            if (!selected && state.query !== tag) {
+                state.query = tag;
+                advance("toolbar");
+            } else {
+                state.choices[state.index] = "";
+                state.warnings.push(topicMatching.skipped(tag, state.createSeen ? [{create:true}] : candidates));
+                state.index++;
+                advance("body");
+            }
         }
     } else if (state.phase==="selected") {
         if (native(state.choices[state.index]) && body()===expected(state.index+1)) {

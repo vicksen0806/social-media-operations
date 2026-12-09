@@ -181,6 +181,8 @@
     for (const tag of tags) {
       if (!onPublishPage() || editor !== bodyField()) throw new Error("编辑页已切换，请核对当前笔记。");
       const query = "#" + tag;
+      const matcher = typeof topicMatching === "undefined" ? null : topicMatching;
+      const search = matcher ? matcher.searchName(tag) : tag.replace(/[A-ZＡ-Ｚ]/g, letter => letter.toLowerCase());
       const anchors = topicAnchors(editor);
       if (anchors.some(a => topicName(a) === tag)) continue;
       editor.focus();
@@ -196,7 +198,7 @@
       };
       checkEditor();
       const priorNames = topicOptions().map(option => option.name);
-      if (!document.execCommand("insertText", false, tag)) {
+      if (!document.execCommand("insertText", false, search)) {
         clearQuery(editor, "#");
         throw new Error("未能输入搜索词，请点「话题」手动选择。");
       }
@@ -204,8 +206,7 @@
       let alternatives = [];
       let createSeen = false;
       let selected = null;
-      let activeQuery = query;
-      const matcher = typeof topicMatching === "undefined" ? null : topicMatching;
+      let activeQuery = "#" + search;
       const confirmedInEditor = () => {
         checkEditor();
         const current = topicAnchors(editor);
@@ -234,18 +235,13 @@
           return choice.item;
         }, matcher ? (near ? 2400 : 1350) : (offer ? 800 : 4800));
       }
-      const lowercase = "#" + tag.toLowerCase();
-      const retryLowercase = matcher && lowercase !== query && /^[a-z]/i.test(tag);
-      let match = await findMatch(priorNames, !retryLowercase);
-      if (!match && retryLowercase) {
-        for (const retry of [lowercase, query]) {
-          if (!clearQuery(editor, activeQuery) || !document.execCommand("insertText", false, retry)) {
-            throw new Error("请在 Safari 核对话题搜索词。");
-          }
-          activeQuery = retry;
-          match = await findMatch([], true);
-          if (match) break;
+      let match = await findMatch(priorNames, true);
+      if (!match && activeQuery !== query) {
+        if (!clearQuery(editor, activeQuery) || !document.execCommand("insertText", false, query)) {
+          throw new Error("请在 Safari 核对话题搜索词。");
         }
+        activeQuery = query;
+        match = await findMatch([], true);
       }
       if (match) {
         if (match !== true) {
