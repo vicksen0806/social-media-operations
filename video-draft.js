@@ -555,21 +555,20 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
 
     function addFacebookTopics() {
         showStage("确认 Facebook 原生话题");
-        poll("facebook-topics-reset");
         const result = waitFor(() => {
             checkStop();
             const response = poll("facebook-topics");
             return typeof response === "string" && response.startsWith("facebook-topics-") ? response : undefined;
-        }, Math.min(5000 + draft.topics.length * 4500, 60000), 0.2);
+        }, Math.min(6000 + draft.topics.length * 5500, 90000), 0.2);
         checkStop();
         if (result === "facebook-topics-ready") return;
         if (result === "facebook-topics-copy-changed") {
             throw Error("Facebook 编辑器改动了配文，请在 Safari 核对正文和话题。");
         }
         const prefix = "facebook-topics-review ";
-        const unresolved = result?.startsWith(prefix) ? JSON.parse(result.slice(prefix.length)) : draft.topics;
-        throw Error("成片和配文已填好，Facebook 未确认原生话题 " +
-            unresolved.map(name => "#" + name).join("、") + "，请在 Safari 核对。");
+        const unresolved = result?.startsWith(prefix) ? JSON.parse(result.slice(prefix.length)) : draft.topics.map(name => "#" + name);
+        throw Error("Facebook 填稿后请核对配文，未确认原生话题 " +
+            unresolved.join("、") + "，请在 Safari 核对。");
     }
 
     function addTopics() {

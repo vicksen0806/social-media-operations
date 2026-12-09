@@ -1125,27 +1125,24 @@
     }
 
     const verifyPassively = mode === "verify-passive";
-    if ((!verifyPassively && !["verify", "copy-diagnostics", "facebook-topics", "facebook-topics-reset"].includes(mode)) || !submitted) return "wait";
+    if ((!verifyPassively && !["verify", "copy-diagnostics", "facebook-topics"].includes(mode)) || !submitted) return "wait";
     const title = spec.title && (draft.platform === "bilibili" && one('input[placeholder="请输入稿件标题"]') || one(spec.title));
     const editor = draft.platform === "facebook"
         ? overseas.facebookComposer(["reel settings"]) && one(spec.body + ', [contenteditable="true"][aria-label*="Reel description" i]')
         : one(spec.body);
     const fields = window[stateKey] ||= {token};
-    const comparableBody = text => draft.platform === "facebook"
-        ? normalize(text).replace(/(?<![\p{L}\p{M}\p{N}_#\/])#[\p{L}\p{M}\p{N}_]+/gu, tag => tag.toLowerCase())
-        : normalize(text);
-    if (mode === "facebook-topics-reset") {
-        delete fields.facebookTopicFlow;
-        return "reset";
-    }
+    const facebook = draft.platform === "facebook";
+    const facebookCaption = facebook && draft.topics?.length && editor?.matches('[data-lexical-editor="true"]')
+        ? overseas.facebookCaptionPlan(draft.body) : null;
+    const comparableBody = facebook ? overseas.comparableFacebookCaption : normalize;
     if (mode === "facebook-topics") {
-        if (draft.platform !== "facebook" || saved !== "ready" || !editor) return "wait";
-        if (comparableBody(getText(editor)) !== comparableBody(draft.body)) return "facebook-topics-copy-changed";
-        return overseas.facebookTopics(editor, draft.topics, fields.facebookTopicFlow ||= {});
+        if (!facebook || saved !== "ready" || !editor) return "wait";
+        if (!facebookCaption) return "facebook-topics-review " + JSON.stringify(draft.topics.map(name => "#" + name));
+        return overseas.facebookTopics(editor, facebookCaption, fields.facebookTopicFlow ||= {}, getText(editor));
     }
     const copyDiagnostics = () => {
         const warnings = [];
-        const errors = /超出|超过|字数.*(?:上限|限制)|too long|character limit|maximum.*characters|(?:more than|maximum|up to|limit).{0,32}hashtags|too many hashtags/i;
+        const errors = /超出|超过|字数.*(?:上限|限制)|too long|character limit|maximum.*characters/i;
         for (const [label, field] of [["标题", title], ["正文", editor]]) {
             if (!field) continue;
             const nodes = (field.getAttribute("aria-errormessage") || "").split(/\s+/)
@@ -1196,17 +1193,22 @@
     }
     delete fields.instagramFile;
     const expectedTitle = normalize(draft.title);
-    const expectedBody = comparableBody(draft.body);
+    const bodyToWrite = facebookCaption?.lead ?? draft.body;
+    const expectedBody = comparableBody(bodyToWrite);
+    const matchesBody = text => text === expectedBody || Boolean(facebookCaption && fields.facebookTopicFlow &&
+        (text === comparableBody(draft.body) ||
+            facebookCaption.steps.some(step => comparableBody(step.expected) === text)));
     const fileStem = normalize(draft.fileName.replace(/\.[^.]+$/, ""));
     const presentTitle = getText(title);
-    const readBody = () => comparableBody(editorTextWithoutTopics(editor, fields.topicFlow?.query));
+
+    const readBody = () => comparableBody(facebook ? getText(editor) : editorTextWithoutTopics(editor, fields.topicFlow?.query));
     const presentBody = readBody();
     const draftJS = draft.platform === "tiktok" && editor.matches(".public-DraftEditor-content");
     const draftBlocks = () => [...editor.querySelectorAll('[data-block="true"]')];
     const needsDraftSync = draftJS && presentBody === expectedBody &&
         normalize(draftBlocks().map(block => block.textContent).join("\n")) !== expectedBody;
     const titleDifferent = Boolean(title && presentTitle !== expectedTitle);
-    const bodyDifferent = presentBody !== expectedBody || needsDraftSync;
+    const bodyDifferent = !matchesBody(presentBody) || needsDraftSync;
     const automaticTitle = [fileStem, normalize(draft.fileName)];
     if (draft.platform === "youtube") automaticTitle.push(normalize(fileStem.replace(/[-_]+/g, " ")));
     const titleConflict = titleDifferent && Boolean(presentTitle) && !automaticTitle.includes(presentTitle);
@@ -1279,7 +1281,7 @@
     };
 
     const writeTitle = title && titleDifferent && (!fields.titleAt || Date.now() - fields.titleAt > 1800);
-    const writeBody = (!presentBody || (autoCaption && bodyDifferent) || needsDraftSync) &&
+    const writeBody = bodyDifferent && (!presentBody || autoCaption || needsDraftSync) &&
         (!fields.bodyAt || Date.now() - fields.bodyAt > 1800);
     if (verifyPassively && (writeTitle || writeBody)) return "needs-edit";
     if (writeTitle) {
@@ -1319,9 +1321,9 @@
             return "wait";
         }
         fields.bodyAt = Date.now();
-        writeField(editor, draft.body);
+        writeField(editor, bodyToWrite);
     }
-    if (readBody() !== expectedBody || (title && getText(title) !== expectedTitle)) {
+    if (!matchesBody(readBody()) || (title && getText(title) !== expectedTitle)) {
         return copyDiagnostics() ? "review-length" : "wait";
     }
 

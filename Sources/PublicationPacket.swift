@@ -44,7 +44,7 @@ struct PublicationTopics: Sendable {
             let key = name.lowercased()
             result += source[end..<range.lowerBound]
             if seen.insert(key).inserted {
-                result += "#" + (platform == .instagram ? key : name)
+                result += "#" + key
             }
             end = range.upperBound
         }

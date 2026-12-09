@@ -35,13 +35,9 @@ enum VideoDraftPlatform: String, CaseIterable, Sendable {
         case .instagram: limits = (nil, 2200)
         default: return nil
         }
-        var warnings = [("标题", title.utf16.count, limits.title), ("正文", body.utf16.count, limits.body)].compactMap { label, count, limit -> String? in
+        let warnings = [("标题", title.utf16.count, limits.title), ("正文", body.utf16.count, limits.body)].compactMap { label, count, limit -> String? in
             guard let limit, count > limit else { return nil }
             return "\(label) \(count)/\(limit) 字"
-        }
-        if self == .instagram {
-            let count = PublicationTopics.hashtagNames(in: body).count
-            if count > 5 { warnings.append("话题 \(count)/5 个") }
         }
         return warnings.isEmpty ? nil : warnings.joined(separator: " · ") + "，仍可填稿。"
     }
@@ -251,6 +247,9 @@ struct VideoDraft: Encodable, Sendable {
         encoder.outputFormatting = .sortedKeys
         var hash = SHA256()
         hash.update(data: try encoder.encode(draft))
+        if platform == .facebook && editorTopics?.isEmpty == false {
+            hash.update(data: Data("facebook-sequential-topics".utf8))
+        }
         hash.update(data: Data(String(values.contentModificationDate?.timeIntervalSince1970 ?? 0).utf8))
         if platform == .youtube {
             let lines = copy.components(separatedBy: .newlines)

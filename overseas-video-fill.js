@@ -157,82 +157,88 @@
         return unique(all(composer.root, '[role="button"], button').filter(node =>
             visible(node) && /(?:or drag and drop|或拖放)/i.test(normalize(node.innerText))));
     }
-    function facebookTopics(editor, names, flow) {
-        if (!editor.matches('[data-lexical-editor="true"]')) {
-            return "facebook-topics-review " + JSON.stringify(names);
-        }
-        const tag = name => "#" + name.toLowerCase();
-        const confirmed = new Set(all(editor, 'span[data-lexical-text="true"][spellcheck="false"], a[href*="/hashtag/"]')
-            .map(node => normalize(node.textContent).toLowerCase()));
-        const missing = names.filter(name => !confirmed.has(tag(name)));
-        if (!missing.length) {
-            editor.blur();
-            return "facebook-topics-ready";
-        }
-        if (flow.pending && confirmed.has(tag(flow.pending.name))) delete flow.pending;
+    const hashtags = /(?<![\p{L}\p{M}\p{N}_#\/])#[\p{L}\p{M}\p{N}_]+/gu;
+    const comparableFacebookCaption = text => normalize(text).replace(hashtags, tag => tag.toLowerCase());
+
+    function facebookCaptionPlan(body) {
+        const matches = [...body.matchAll(hashtags)];
+        const lead = body.slice(0, matches[0]?.index ?? body.length).trimEnd();
+        let offset = lead.length;
+        const steps = matches.map(match => {
+            const end = match.index + match[0].length;
+            const step = {tag: match[0].toLowerCase(), input: body.slice(offset, end), expected: body.slice(0, end)};
+            offset = end;
+            return step;
+        });
+        return {lead, steps, tail: body.slice(offset), body};
+    }
+
+    const facebookTopicNode = 'span[data-lexical-text="true"][spellcheck="false"], a[href*="/hashtag/"]';
+    function appendFacebookCaption(editor, value) {
         const doc = editor.ownerDocument;
-        const now = Date.now();
-        const skipped = flow.skipped ||= new Set();
-        if (flow.pending) {
-            const pending = flow.pending;
-            if (now >= pending.deadline) {
-                skipped.add(pending.name);
-                delete flow.pending;
-                return "wait";
-            }
-            if (pending.clicked || doc.activeElement !== editor) return "wait";
-            if (pending.retype) {
-                // Lexical reads selection changes on its own update turn.
-                const selection = doc.getSelection();
-                if (selection.toString() !== pending.retype) return "wait";
-                doc.execCommand("insertText", false, pending.retype);
-                delete pending.retype;
-                return "wait";
-            }
-            const options = all(doc, 'ul[role="listbox"] li[role="option"]').filter(visible);
-            const exact = unique(options.filter(option =>
-                all(option, "div, span").some(label => normalize(label.textContent).toLowerCase() === tag(pending.name))));
-            const control = exact && unique(all(exact, 'div[role="none"][tabindex="-1"], button, [role="button"]')
-                .filter(node => visible(node) && enabled(node)));
-            if (control) {
-                pending.clicked = true;
-                control.click();
-            }
-            return "wait";
-        }
-        const name = [...missing].reverse().find(candidate => !skipped.has(candidate));
-        if (!name) {
-            editor.blur();
-            return "facebook-topics-review " + JSON.stringify(missing);
-        }
-        const selection = doc.getSelection();
-        const caret = selection.anchorNode;
-        if (doc.activeElement === editor && selection.isCollapsed && caret?.nodeType === 3 &&
-            editor.contains(caret) && normalize(caret.data.slice(0, selection.anchorOffset)).toLowerCase().endsWith(tag(name)) &&
-            all(doc, 'ul[role="listbox"] li[role="option"]').some(visible)) {
-            flow.pending = {name, deadline: now + 4000};
-            return "wait";
-        }
-        // The site's typeahead commits only the exact requested hashtag.
+        editor.focus();
+        if (doc.activeElement !== editor) return false;
         const walker = doc.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
-        while (walker.nextNode()) {
-            const node = walker.currentNode;
-            if (node.parentElement.closest('[spellcheck="false"], a[href*="/hashtag/"]')) continue;
-            const match = [...node.data.matchAll(/(?<![\p{L}\p{M}\p{N}_#\/])#[\p{L}\p{M}\p{N}_]+/gu)]
-                .find(item => item[0].toLowerCase() === tag(name));
-            if (!match) continue;
-            editor.focus();
-            if (doc.activeElement !== editor) break;
-            const range = doc.createRange();
-            range.setStart(node, match.index);
-            range.setEnd(node, match.index + match[0].length);
-            selection.removeAllRanges();
-            selection.addRange(range);
-            doc.dispatchEvent(new Event("selectionchange"));
-            flow.pending = {name, retype: match[0], deadline: now + 4000};
+        let last;
+        while (walker.nextNode()) last = walker.currentNode;
+        const range = doc.createRange();
+        const lastTopic = last?.parentElement.closest(facebookTopicNode);
+        if (lastTopic) range.setStartAfter(lastTopic);
+        else if (last) range.setStart(last, last.length);
+        else range.selectNodeContents(editor);
+        range.collapse(false);
+        const selection = doc.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+        return doc.execCommand("insertText", false, value);
+    }
+
+    function facebookTopics(editor, plan, flow, text) {
+        const compare = comparableFacebookCaption;
+        const actual = compare(text);
+        const native = new Set(all(editor, facebookTopicNode).map(node => normalize(node.textContent).toLowerCase()));
+        const receipt = () => {
+            editor.blur();
+            const missing = plan.steps.map(step => step.tag).filter(tag => !native.has(tag));
+            return missing.length ? "facebook-topics-review " + JSON.stringify(missing) : "facebook-topics-ready";
+        };
+        const index = flow.index ||= 0;
+        const step = plan.steps[index];
+        const previous = index ? plan.steps[index - 1].expected : plan.lead;
+        if (!step) {
+            if (actual === compare(plan.body)) return receipt();
+            if (actual !== compare(previous)) return "facebook-topics-copy-changed";
+            if (flow.tailWritten) return "wait";
+            flow.tailWritten = appendFacebookCaption(editor, plan.tail);
             return "wait";
         }
-        skipped.add(name);
+        if (!flow.pending) {
+            if (actual !== compare(previous)) return "facebook-topics-copy-changed";
+            // Query the native picker with one lowercase tag at the end of the caption.
+            // A selection can use the platform's canonical capitalization.
+            if (!appendFacebookCaption(editor, step.input)) return "wait";
+            flow.pending = {deadline: Date.now() + 5000};
+            return "wait";
+        }
+        if (actual !== compare(step.expected)) {
+            return actual === compare(previous) && Date.now() < flow.pending.deadline ? "wait" : "facebook-topics-copy-changed";
+        }
+        if (native.has(step.tag) || Date.now() >= flow.pending.deadline) {
+            flow.index++;
+            delete flow.pending;
+            return "wait";
+        }
+        const doc = editor.ownerDocument;
+        if (flow.pending.clicked || doc.activeElement !== editor) return "wait";
+        const options = all(doc, 'ul[role="listbox"] li[role="option"]').filter(visible);
+        const exact = unique(options.filter(option =>
+            all(option, "div, span").some(label => normalize(label.textContent).toLowerCase() === step.tag)));
+        const control = exact && unique(all(exact, 'div[role="none"][tabindex="-1"], button, [role="button"]')
+            .filter(node => visible(node) && enabled(node)));
+        if (control) {
+            flow.pending.clicked = true;
+            control.click();
+        }
         return "wait";
     }
     function advanceControls() {
@@ -411,6 +417,6 @@
         return dialog && button(dialog, ["save", "apply", "done", "confirm", "保存", "应用", "完成", "确认"]);
     }
 
-    return {configuration, openComposer, advance, advanceControls, manualPost, youtubeVisibility, facebookComposer, facebookPreviewReady, facebookDropTarget, facebookTopics, instagramReviewReady, instagramIntake, dropInstagramVideo,
+    return {configuration, openComposer, advance, advanceControls, manualPost, youtubeVisibility, facebookComposer, facebookPreviewReady, facebookDropTarget, facebookCaptionPlan, comparableFacebookCaption, facebookTopics, instagramReviewReady, instagramIntake, dropInstagramVideo,
         coverInput, coverControl, coverPreview, coverConfirm, coverMatches, tiktokCoverDialog, tiktokCoverImage, tiktokUploadReady};
 }
