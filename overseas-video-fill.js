@@ -181,6 +181,14 @@
                 return "wait";
             }
             if (pending.clicked || doc.activeElement !== editor) return "wait";
+            if (pending.retype) {
+                // Lexical reads selection changes on its own update turn.
+                const selection = doc.getSelection();
+                if (selection.toString() !== pending.retype) return "wait";
+                doc.execCommand("insertText", false, pending.retype);
+                delete pending.retype;
+                return "wait";
+            }
             const options = all(doc, 'ul[role="listbox"] li[role="option"]').filter(visible);
             const exact = unique(options.filter(option =>
                 all(option, "div, span").some(label => normalize(label.textContent).toLowerCase() === tag(pending.name))));
@@ -192,10 +200,18 @@
             }
             return "wait";
         }
-        const name = missing.find(candidate => !skipped.has(candidate));
+        const name = [...missing].reverse().find(candidate => !skipped.has(candidate));
         if (!name) {
             editor.blur();
             return "facebook-topics-review " + JSON.stringify(missing);
+        }
+        const selection = doc.getSelection();
+        const caret = selection.anchorNode;
+        if (doc.activeElement === editor && selection.isCollapsed && caret?.nodeType === 3 &&
+            editor.contains(caret) && normalize(caret.data.slice(0, selection.anchorOffset)).toLowerCase().endsWith(tag(name)) &&
+            all(doc, 'ul[role="listbox"] li[role="option"]').some(visible)) {
+            flow.pending = {name, deadline: now + 4000};
+            return "wait";
         }
         // The site's typeahead commits only the exact requested hashtag.
         const walker = doc.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
@@ -210,14 +226,11 @@
             const range = doc.createRange();
             range.setStart(node, match.index);
             range.setEnd(node, match.index + match[0].length);
-            const selection = doc.getSelection();
             selection.removeAllRanges();
             selection.addRange(range);
-            if (doc.execCommand("insertText", false, match[0])) {
-                flow.pending = {name, deadline: now + 4000};
-                return "wait";
-            }
-            break;
+            doc.dispatchEvent(new Event("selectionchange"));
+            flow.pending = {name, retype: match[0], deadline: now + 4000};
+            return "wait";
         }
         skipped.add(name);
         return "wait";

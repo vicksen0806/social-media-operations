@@ -374,7 +374,8 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                 const needsCoverReview = covers.length > 0 && poll("cover-finish") !== "confirmed";
                 return finishDraft("ready", false, {needsCoverReview}, deadline);
             }
-            if (overseas && covers.length && !overseasCoverTried && poll("cover-available") === "available") {
+            if (overseas && covers.length && !overseasCoverTried && !(facebook && draft.topics?.length) &&
+                poll("cover-available") === "available") {
                 withEditor(() => {
                     overseasCoverTried = true;
                     try { uploadCovers(true); } catch (error) { checkStop(); }
@@ -405,6 +406,14 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
             if (result === "ready" || douyinReview || result === "review-length") {
                 canClose = false;
                 const finished = withEditor(() => {
+                    let topicWarning = null;
+                    if (facebook && draft.topics?.length && result === "ready") {
+                        try { addFacebookTopics(); }
+                        catch (error) {
+                            checkStop();
+                            topicWarning = error.message;
+                        }
+                    }
                     let needsCoverReview = false;
                     if (covers.length) {
                         if (overseas) {
@@ -418,10 +427,8 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                         }
                     }
                     if (draft.platform === "bilibili") setBilibiliCategory();
-                    let topicWarning = null;
                     try {
                         if (draft.platform === "bilibili" && draft.topics) topicWarning = addBilibiliTags();
-                        if (facebook && draft.topics?.length && result === "ready") addFacebookTopics();
                         if (draft.topics?.length && !overseas && draft.platform !== "bilibili" &&
                             (result === "ready" || result === "review-title")) addTopics();
                     } catch (error) {
