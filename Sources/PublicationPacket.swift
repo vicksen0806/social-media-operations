@@ -3,6 +3,7 @@ import CryptoKit
 import ImageIO
 
 struct PublicationTopics: Sendable {
+    private static let hashtag = try! NSRegularExpression(pattern: #"(?<![\p{L}\p{M}\p{N}_/#＃])[#＃]([\p{L}\p{M}\p{N}_]+)"#)
     let names: [String]
 
     init(_ input: String) throws {
@@ -32,6 +33,34 @@ struct PublicationTopics: Sendable {
         if platform == .bilibili, names.count > 10 { throw DistributionError.message("B 站最多添加 10 个标签。") }
         guard !names.isEmpty else { return platform == .bilibili ? [] : nil }
         return platform == .douyin ? Array(names.prefix(5)) : names
+    }
+
+    static func formattedCaption(_ source: String, for platform: VideoDraftPlatform) -> String {
+        guard platform == .instagram || platform == .facebook else { return source }
+        var seen = Set<String>()
+        var result = ""
+        var end = source.startIndex
+        for (range, name) in hashtags(in: source) {
+            let key = name.lowercased()
+            result += source[end..<range.lowerBound]
+            if seen.insert(key).inserted {
+                result += "#" + (platform == .instagram ? key : name)
+            }
+            end = range.upperBound
+        }
+        result += source[end...]
+        return result.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func hashtagNames(in source: String) -> [String] {
+        hashtags(in: source).map { $0.name }
+    }
+
+    private static func hashtags(in source: String) -> [(range: Range<String.Index>, name: String)] {
+        hashtag.matches(in: source, range: NSRange(source.startIndex..., in: source)).compactMap { match in
+            guard let range = Range(match.range, in: source), let nameRange = Range(match.range(at: 1), in: source) else { return nil }
+            return (range, String(source[nameRange]))
+        }
     }
 
     static func body(_ source: String, replacingTailWith topics: [String]) -> String {

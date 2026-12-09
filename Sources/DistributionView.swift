@@ -428,11 +428,11 @@ struct DistributionView: View {
         } else {
             post = try PublicationPacket.videoPost(copy, key: platform.rawValue, name: platform.name)
         }
-        guard let topics = try? PublicationTopics.routed(topicInputs, to: platform) else { return post }
-        if platform == .bilibili {
-            return .init(title: post.title, body: PublicationTopics.body(post.body, replacingTailWith: []))
-        }
-        return .init(title: post.title, body: PublicationTopics.body(post.body, replacingTailWith: topics))
+        let topics = try? PublicationTopics.routed(topicInputs, to: platform)
+        let body = topics.map {
+            PublicationTopics.body(post.body, replacingTailWith: platform == .bilibili ? [] : $0)
+        } ?? post.body
+        return .init(title: post.title, body: PublicationTopics.formattedCaption(body, for: platform))
     }
 
     private func issue(for platform: VideoDraftPlatform) -> String? {

@@ -157,6 +157,71 @@
         return unique(all(composer.root, '[role="button"], button').filter(node =>
             visible(node) && /(?:or drag and drop|或拖放)/i.test(normalize(node.innerText))));
     }
+    function facebookTopics(editor, names, flow) {
+        if (!editor.matches('[data-lexical-editor="true"]')) {
+            return "facebook-topics-review " + JSON.stringify(names);
+        }
+        const tag = name => "#" + name.toLowerCase();
+        const confirmed = new Set(all(editor, 'span[data-lexical-text="true"][spellcheck="false"], a[href*="/hashtag/"]')
+            .map(node => normalize(node.textContent).toLowerCase()));
+        const missing = names.filter(name => !confirmed.has(tag(name)));
+        if (!missing.length) {
+            editor.blur();
+            return "facebook-topics-ready";
+        }
+        if (flow.pending && confirmed.has(tag(flow.pending.name))) delete flow.pending;
+        const doc = editor.ownerDocument;
+        const now = Date.now();
+        const skipped = flow.skipped ||= new Set();
+        if (flow.pending) {
+            const pending = flow.pending;
+            if (now >= pending.deadline) {
+                skipped.add(pending.name);
+                delete flow.pending;
+                return "wait";
+            }
+            if (pending.clicked || doc.activeElement !== editor) return "wait";
+            const options = all(doc, 'ul[role="listbox"] li[role="option"]').filter(visible);
+            const exact = unique(options.filter(option =>
+                all(option, "div, span").some(label => normalize(label.textContent).toLowerCase() === tag(pending.name))));
+            const control = exact && unique(all(exact, 'div[role="none"][tabindex="-1"], button, [role="button"]')
+                .filter(node => visible(node) && enabled(node)));
+            if (control) {
+                pending.clicked = true;
+                control.click();
+            }
+            return "wait";
+        }
+        const name = missing.find(candidate => !skipped.has(candidate));
+        if (!name) {
+            editor.blur();
+            return "facebook-topics-review " + JSON.stringify(missing);
+        }
+        // The site's typeahead commits only the exact requested hashtag.
+        const walker = doc.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+        while (walker.nextNode()) {
+            const node = walker.currentNode;
+            if (node.parentElement.closest('[spellcheck="false"], a[href*="/hashtag/"]')) continue;
+            const match = [...node.data.matchAll(/(?<![\p{L}\p{M}\p{N}_#\/])#[\p{L}\p{M}\p{N}_]+/gu)]
+                .find(item => item[0].toLowerCase() === tag(name));
+            if (!match) continue;
+            editor.focus();
+            if (doc.activeElement !== editor) break;
+            const range = doc.createRange();
+            range.setStart(node, match.index);
+            range.setEnd(node, match.index + match[0].length);
+            const selection = doc.getSelection();
+            selection.removeAllRanges();
+            selection.addRange(range);
+            if (doc.execCommand("insertText", false, match[0])) {
+                flow.pending = {name, deadline: now + 4000};
+                return "wait";
+            }
+            break;
+        }
+        skipped.add(name);
+        return "wait";
+    }
     function advanceControls() {
         const reel = facebookComposer(["create reel", "edit reel"]);
         const root = platform === "facebook" ? reel?.root :
@@ -333,6 +398,6 @@
         return dialog && button(dialog, ["save", "apply", "done", "confirm", "保存", "应用", "完成", "确认"]);
     }
 
-    return {configuration, openComposer, advance, advanceControls, manualPost, youtubeVisibility, facebookComposer, facebookPreviewReady, facebookDropTarget, instagramReviewReady, instagramIntake, dropInstagramVideo,
+    return {configuration, openComposer, advance, advanceControls, manualPost, youtubeVisibility, facebookComposer, facebookPreviewReady, facebookDropTarget, facebookTopics, instagramReviewReady, instagramIntake, dropInstagramVideo,
         coverInput, coverControl, coverPreview, coverConfirm, coverMatches, tiktokCoverDialog, tiktokCoverImage, tiktokUploadReady};
 }

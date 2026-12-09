@@ -1125,15 +1125,27 @@
     }
 
     const verifyPassively = mode === "verify-passive";
-    if ((!verifyPassively && mode !== "verify" && mode !== "copy-diagnostics") || !submitted) return "wait";
+    if ((!verifyPassively && !["verify", "copy-diagnostics", "facebook-topics", "facebook-topics-reset"].includes(mode)) || !submitted) return "wait";
     const title = spec.title && (draft.platform === "bilibili" && one('input[placeholder="请输入稿件标题"]') || one(spec.title));
     const editor = draft.platform === "facebook"
         ? overseas.facebookComposer(["reel settings"]) && one(spec.body + ', [contenteditable="true"][aria-label*="Reel description" i]')
         : one(spec.body);
     const fields = window[stateKey] ||= {token};
+    const comparableBody = text => draft.platform === "facebook"
+        ? normalize(text).replace(/(?<![\p{L}\p{M}\p{N}_#\/])#[\p{L}\p{M}\p{N}_]+/gu, tag => tag.toLowerCase())
+        : normalize(text);
+    if (mode === "facebook-topics-reset") {
+        delete fields.facebookTopicFlow;
+        return "reset";
+    }
+    if (mode === "facebook-topics") {
+        if (draft.platform !== "facebook" || saved !== "ready" || !editor) return "wait";
+        if (comparableBody(getText(editor)) !== comparableBody(draft.body)) return "facebook-topics-copy-changed";
+        return overseas.facebookTopics(editor, draft.topics, fields.facebookTopicFlow ||= {});
+    }
     const copyDiagnostics = () => {
         const warnings = [];
-        const errors = /超出|超过|字数.*(?:上限|限制)|too long|character limit|maximum.*characters/i;
+        const errors = /超出|超过|字数.*(?:上限|限制)|too long|character limit|maximum.*characters|(?:more than|maximum|up to|limit).{0,32}hashtags|too many hashtags/i;
         for (const [label, field] of [["标题", title], ["正文", editor]]) {
             if (!field) continue;
             const nodes = (field.getAttribute("aria-errormessage") || "").split(/\s+/)
@@ -1143,7 +1155,7 @@
                 warnings.push(label + (message ? "「" + normalize(message).slice(0, 140) + "」" : "校验未通过"));
             }
         }
-        const limits = {douyin: [30, 1000], xiaohongshu: [20], bilibili: [80, 2000], youtube: [100, 5000]}[draft.platform] || [];
+        const limits = {douyin: [30, 1000], xiaohongshu: [20], bilibili: [80, 2000], youtube: [100, 5000], instagram: [null, 2200]}[draft.platform] || [];
         const counters = new Set();
         for (const field of [title, editor]) {
             for (let box = field?.parentElement, depth = 0; box && depth < 3; box = box.parentElement, depth++) {
@@ -1184,10 +1196,10 @@
     }
     delete fields.instagramFile;
     const expectedTitle = normalize(draft.title);
-    const expectedBody = normalize(draft.body);
+    const expectedBody = comparableBody(draft.body);
     const fileStem = normalize(draft.fileName.replace(/\.[^.]+$/, ""));
     const presentTitle = getText(title);
-    const readBody = () => editorTextWithoutTopics(editor, fields.topicFlow?.query);
+    const readBody = () => comparableBody(editorTextWithoutTopics(editor, fields.topicFlow?.query));
     const presentBody = readBody();
     const draftJS = draft.platform === "tiktok" && editor.matches(".public-DraftEditor-content");
     const draftBlocks = () => [...editor.querySelectorAll('[data-block="true"]')];

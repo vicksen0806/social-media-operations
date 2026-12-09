@@ -20,7 +20,7 @@ enum VideoDraftPlatform: String, CaseIterable, Sendable {
         }
     }
 
-    static let overseas: [Self] = [.tiktok, .instagram, .youtube, .facebook]
+    static let overseas: [Self] = [.tiktok, .youtube, .instagram, .facebook]
 
     var isOverseas: Bool { Self.overseas.contains(self) }
     var usesNewYorkSchedule: Bool { isOverseas || self == .x }
@@ -32,11 +32,16 @@ enum VideoDraftPlatform: String, CaseIterable, Sendable {
         case .xiaohongshu: limits = (20, nil)
         case .bilibili: limits = (80, 2000)
         case .youtube: limits = (100, 5000)
+        case .instagram: limits = (nil, 2200)
         default: return nil
         }
-        let warnings = [("标题", title.utf16.count, limits.title), ("正文", body.utf16.count, limits.body)].compactMap { label, count, limit -> String? in
+        var warnings = [("标题", title.utf16.count, limits.title), ("正文", body.utf16.count, limits.body)].compactMap { label, count, limit -> String? in
             guard let limit, count > limit else { return nil }
             return "\(label) \(count)/\(limit) 字"
+        }
+        if self == .instagram {
+            let count = PublicationTopics.hashtagNames(in: body).count
+            if count > 5 { warnings.append("话题 \(count)/5 个") }
         }
         return warnings.isEmpty ? nil : warnings.joined(separator: " · ") + "，仍可填稿。"
     }
@@ -214,7 +219,8 @@ struct VideoDraft: Encodable, Sendable {
         let copyBody = topics.map {
             PublicationTopics.body(post.body, replacingTailWith: nativeTopics ? [] : $0)
         } ?? post.body
-        let body = platform == .x && !post.title.isEmpty ? post.title + "\n\n" + copyBody : copyBody
+        let body = platform == .x && !post.title.isEmpty ? post.title + "\n\n" + copyBody
+            : PublicationTopics.formattedCaption(copyBody, for: platform)
         guard !body.isEmpty else { throw DistributionError.message("请提供" + platform.name + "正文。") }
         let ratios: [VideoCoverRatio] = platform.isOverseas && covers[.vertical] != nil ? [.vertical] : platform.coverSlots
         let images = try ratios.map { ratio in
@@ -231,10 +237,16 @@ struct VideoDraft: Encodable, Sendable {
             }
             return Cover(ratio: ratio.rawValue, fileName: url.lastPathComponent, mimeType: mime, bytes: bytes)
         }
+        let editorTopics: [String]?
+        if platform == .facebook {
+            editorTopics = PublicationTopics.hashtagNames(in: body)
+        } else {
+            editorTopics = platform == .bilibili ? (topics ?? []) : nativeTopics && topics?.isEmpty == false ? topics : nil
+        }
         var draft = Self(platform: platform.rawValue, videoPath: video.path, fileName: video.lastPathComponent,
                          size: size, mimeType: type?.preferredMIMEType ?? "application/octet-stream",
                          title: post.title, body: body, covers: images,
-                         topics: platform == .bilibili ? (topics ?? []) : nativeTopics && topics?.isEmpty == false ? topics : nil)
+                         topics: editorTopics)
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
         var hash = SHA256()
