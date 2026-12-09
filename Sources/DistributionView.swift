@@ -671,6 +671,7 @@ struct DistributionView: View {
             let lanes = platforms.map { platform in queue.filter { $0.platform == platform } }.filter { !$0.isEmpty }
             if media.video != nil, lanes.count > 1 {
                 do {
+                    for destination in queue { stages[destination] = "正在连接 Safari" }
                     try await DistributionJob.authorizeSafari()
                     let batch = try VideoDraftBatch()
                     let concurrentPlatformLimit = 4

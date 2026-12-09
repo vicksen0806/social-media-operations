@@ -21,6 +21,9 @@
     const youtube = draft.platform === "youtube";
     const youtubeUploadComplete = youtube && [...document.querySelectorAll('ytcp-uploads-dialog [aria-label="Upload complete"], ytcp-uploads-dialog [aria-label="上传完成"]')].some(visible);
     if (youtube && ["begin", "verify", "verify-passive", "youtube-review-resume", "youtube-publish-screen", "schedule"].includes(mode)) {
+        const identity = [...document.querySelectorAll('h1,h2,h3,[role="heading"]')].some(node => visible(node) &&
+            /^(?:verify it['’]s you|验证您的身份|驗證您的身分|确认是您本人)$/i.test(normalize(node.textContent)));
+        if (identity) throw Error("YouTube 要求在 Safari 完成「Verify it’s you」身份验证后才能继续。");
         const status = [...document.querySelectorAll('ytcp-uploads-dialog, ytcp-video-upload-progress, [role="alert"], tp-yt-paper-dialog')]
             .filter(visible).map(node => normalize(node.innerText)).join(" ");
         if (/daily upload limit reached|每日上传.{0,12}(?:上限|限制)|(?:已达到|已达).{0,12}上传上限/i.test(status)) {
