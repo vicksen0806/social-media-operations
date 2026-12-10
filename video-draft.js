@@ -368,7 +368,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                     const handoff = waitFor(() => {
                         const result = withForeground(() => {
                             if (!waitFor(() => poll("bilibili-upload-focus") === "available", 3500)) {
-                                throw Error("B 站投稿页未能取得焦点，请核对 Safari 后重试。");
+                                throw Error("B 站前台投稿页的上传控件还未就绪，请在 Safari 核对后重试。");
                             }
                             const receipt = handOff();
                             if (receipt === "submitted") {

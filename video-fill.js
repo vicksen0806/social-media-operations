@@ -1220,8 +1220,12 @@
     }
 
     if (mode === "bilibili-upload-focus") {
-        return draft.platform === "bilibili" && document.visibilityState === "visible" && document.hasFocus()
-            ? "available" : "wait";
+        if (draft.platform !== "bilibili" || document.visibilityState !== "visible" || !document.hasFocus()) return "wait";
+        const input = fileInput();
+        // The SDK inserts its hidden inputs before the actual uploader has mounted.
+        const uploaderReady = input && (input.closest(".bcc-upload-wrapper") ||
+            biliDropArea(input) || !input.closest("micro-app-body#video-up"));
+        return uploaderReady ? "available" : "wait";
     }
     if (mode === "bilibili-upload-started") {
         const stem = draft.fileName.replace(/\.[^.]+$/, "");
@@ -1274,15 +1278,16 @@
     if (mode === "chunk" || mode === "upload") {
         if (state?.token !== token || saved !== "transferring") throw Error("投稿页已刷新，请重试。");
         if (mode === "chunk") return state.receive(chunk);
-        if (state.size !== draft.size || !state.input.isConnected || state.input.files.length ||
+        const input = draft.platform === "bilibili" ? fileInput() : state.input;
+        if (state.size !== draft.size || !input?.isConnected || input.files.length ||
             getText(one(spec.body)) || getText(spec.title && one(spec.title))) {
             throw Error("上传控件或草稿已有变化，请在 Safari 核对。");
         }
         const data = new DataTransfer();
         data.items.add(new File(state.chunks, draft.fileName, {type: draft.mimeType}));
-        if (draft.platform === "bilibili" && !state.input.closest(".bcc-upload-wrapper")) {
+        if (draft.platform === "bilibili" && !input.closest(".bcc-upload-wrapper")) {
             // The older uploader exposes its drop zone separately.
-            const dropArea = biliDropArea(state.input);
+            const dropArea = biliDropArea(input);
             if (dropArea) {
                 store("submitted");
                 window[stateKey] = {token, submittedAt: Date.now()};
@@ -1304,9 +1309,8 @@
             }
             return "submitted";
         }
-        state.input.files = data.files;
+        input.files = data.files;
         store("submitted");
-        const input = state.input;
         window[stateKey] = {token, submittedAt: Date.now()};
         if (draft.platform === "instagram") window[stateKey].instagramFile = data.files[0];
         input.dispatchEvent(new input.ownerDocument.defaultView.Event("change", {bubbles: true}));
