@@ -100,7 +100,8 @@ struct PublicationPacket {
     typealias Post = DistributionJob.Copy.Post
 
     private static let domesticCopy = Section(key: "shared", name: "发布文案")
-    private static let overseasCopy = Section(key: "overseas", name: "Publication Copy", usesEnglishFields: true)
+    private static let overseasCopy = Section(key: "overseas", name: "Publication Copy", usesEnglishFields: true,
+                                              alternateNames: ["Publishing Copy"])
     private static let legacyOverseasHeading = "Caption"
 
     struct MarkdownSelection: Equatable {
@@ -126,10 +127,13 @@ struct PublicationPacket {
         let key: String
         let name: String
         var usesEnglishFields = false
+        var alternateNames: [String] = []
         var bodyOnly: Bool { key == "x" }
 
         func matches(_ heading: String) -> Bool {
-            if usesEnglishFields { return name.caseInsensitiveCompare(heading) == .orderedSame }
+            if usesEnglishFields {
+                return ([name] + alternateNames).contains { $0.caseInsensitiveCompare(heading) == .orderedSame }
+            }
             if key == "bilibili" {
                 return ["b站", "哔哩哔哩", "bilibili"].contains(heading.filter { !$0.isWhitespace }.lowercased())
             }

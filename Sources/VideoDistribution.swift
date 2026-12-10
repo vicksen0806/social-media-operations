@@ -129,6 +129,10 @@ struct VideoMaterials {
             return words.contains("master") || words.contains("final")
         }
         let markdowns = files.filter { ["md", "markdown"].contains($0.pathExtension.lowercased()) }
+        let projectDocument = markdowns.first { $0.lastPathComponent.lowercased() == "project.md" }
+        let linkedVideo = projectDocument.flatMap { try? String(contentsOf: $0, encoding: .utf8) }.flatMap {
+            finalVideoLinked(in: $0, among: movies)
+        }
         let copy = markdowns.filter { file in
             guard let text = try? String(contentsOf: file, encoding: .utf8) else { return false }
             return VideoDraftPlatform.allCases.contains {
@@ -145,7 +149,7 @@ struct VideoMaterials {
                                      by: { $0.0 })
         let covers = coverGroups.compactMapValues { $0.count == 1 ? $0.first?.1 : nil }
         let media: DistributionMedia?
-        if let export = single(exports) {
+        if let export = linkedVideo ?? single(exports) {
             media = .video(export)
         } else if movies.isEmpty && !pictures.isEmpty {
             media = .images(pictures)
@@ -156,6 +160,34 @@ struct VideoMaterials {
         }
         return Self(project: folder, media: media,
                     markdown: projectCopy ?? single(copy.isEmpty ? markdowns : copy), covers: covers)
+    }
+
+    private static func finalVideoLinked(in text: String, among movies: [URL]) -> URL? {
+        guard !movies.isEmpty else { return nil }
+        let headings = ["final video", "final video and cover", "final video and covers", "成片", "成片与封面"]
+        let link = #/\[([^\]\r\n]+)\]\((?:<([^>\r\n]+)>|([^)\r\n]+))\)/#
+        let localMovies = Dictionary(uniqueKeysWithValues: movies.map { ($0.lastPathComponent, $0) })
+        var inFinalVideoSection = false
+        var linkedMovies = Set<URL>()
+        var explicitlyNamed = Set<URL>()
+        for rawLine in text.split(whereSeparator: \.isNewline) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("## ") || line.hasPrefix("# ") {
+                let heading = line.drop(while: { $0 == "#" }).trimmingCharacters(in: .whitespaces)
+                inFinalVideoSection = headings.contains(heading.lowercased())
+                continue
+            }
+            guard inFinalVideoSection else { continue }
+            for match in line.matches(of: link) {
+                let path = String(match.2 ?? match.3 ?? "").trimmingCharacters(in: .whitespaces)
+                let filename = path.hasPrefix("./") ? String(path.dropFirst(2)) : path
+                guard let movie = localMovies[filename.removingPercentEncoding ?? filename] else { continue }
+                linkedMovies.insert(movie)
+                if ["final video", "成片"].contains(match.1.lowercased()) { explicitlyNamed.insert(movie) }
+            }
+        }
+        let candidates = explicitlyNamed.isEmpty ? linkedMovies : explicitlyNamed
+        return candidates.count == 1 ? candidates.first : nil
     }
 
     static func isVideo(_ url: URL) -> Bool {
