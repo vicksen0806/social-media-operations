@@ -357,7 +357,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                             return {receipt};
                         }, {temporary: true});
                         return result === "foreground-busy" ? undefined : result;
-                    }, 12000);
+                    }, 75000);
                     checkStop();
                     if (!handoff) throw Error("Safari 暂时无法切到 Facebook 上传控件，请重试该平台。");
                     submitted = handoff.receipt;
@@ -439,16 +439,29 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                 continue;
             }
             if (result === "advance-composer") {
+                // The Instagram cover input exists only between Crop and New reel.
+                if (draft.platform === "instagram" && covers.length && !overseasCoverTried &&
+                    poll("instagram-cover-step") === "available") {
+                    overseasCoverTried = true;
+                    try { uploadCovers(); } catch (_) { checkStop(); }
+                }
                 withEditor(() => poll("advance-composer"));
                 delay(0.5);
                 continue;
             }
-            if (result === "needs-edit") result = withEditor(() => {
-                showStage("填写标题和正文");
-                return poll("verify");
-            });
+            if (result === "needs-edit") {
+                const fillCopy = () => {
+                    showStage("填写标题和正文");
+                    return poll("verify");
+                };
+                result = draft.platform === "tiktok" ? withForeground(() =>
+                    waitFor(() => {
+                        const value = fillCopy();
+                        return value !== "wait" && value !== "needs-edit" ? value : undefined;
+                    }, 2500, 0.2), {temporary: true}) : withEditor(fillCopy);
+            }
             if (result === "caption-topics-editable") {
-                const applied = withEditor(() => {
+                const applyTopics = () => {
                     try {
                         addCaptionTopics();
                         captionTopicsChecked = true;
@@ -457,7 +470,8 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                         captionTopicWarning = error.message;
                     }
                     return true;
-                });
+                };
+                const applied = overseas ? withForeground(applyTopics, {temporary: true}) : withEditor(applyTopics);
                 if (applied === "foreground-busy") delay(0.25);
                 continue;
             }
@@ -484,7 +498,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                                     const covered = waitFor(() => withForeground(() => {
                                         uploadCovers();
                                         return true;
-                                    }, {temporary: true}) === true, 12000);
+                                    }, {temporary: true}) === true, 75000);
                                     checkStop();
                                     if (!covered) throw Error("Safari 忙于其他投稿，Facebook 封面未确认。");
                                 } else {
@@ -513,6 +527,9 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                     } catch (error) {
                         checkStop();
                         topicWarning = error.message;
+                    }
+                    if (facebook && poll("manual-post-ready") !== "available") {
+                        throw Error("Facebook 视频已交接，Reels 最终草稿页未确认，请在 Safari 核对。");
                     }
                     return {needsCoverReview, topicWarning, pageWarning: poll("copy-diagnostics")};
                 });
@@ -611,7 +628,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
             if (douyinReview) return "COPY_AND_SCHEDULE_REVIEW";
             return scheduled || "SCHEDULE_REVIEW";
         }
-        if (warnings) throw Error(warnings);
+        const coverWarning = needsCoverReview ? "9:16 自定义封面未确认。" : "";
         if (youtube) {
             showStage("核对 YouTube 发布确认页");
             const review = waitFor(() => {
@@ -620,10 +637,12 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                 return ["ready", "audience"].includes(state) ? state : undefined;
             }, 90000, 0.35);
             checkStop();
-            if (review === "audience") throw Error("成片已上传，请在 Safari 确认 YouTube 视频受众。");
-            if (review !== "ready") throw Error("成片已上传，YouTube 发布确认页尚未就绪。请在 Safari 核对。");
+            const reviewWarning = review === "audience" ? "请在 Safari 选择 YouTube 视频受众。" :
+                review !== "ready" ? "YouTube 发布确认页尚未就绪。" : "";
+            if (reviewWarning || warnings) throw Error([reviewWarning, coverWarning, warnings].filter(Boolean).join(" · "));
             return needsCoverReview ? "REVIEW_COVER" : "READY";
         }
+        if (warnings) throw Error([warnings, coverWarning].filter(Boolean).join(" · "));
         if (result === "review-length") return "REVIEW_BOTH";
         if (poll("schedule-status") === "SCHEDULE_REVIEW") {
             return needsCoverReview ? "COVER_AND_SCHEDULE_REVIEW" : "SCHEDULE_REVIEW";
@@ -655,12 +674,16 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
             topicSkips = JSON.parse(result.slice(prefix.length));
             return;
         }
-        if (!result && !readback) {
-            waitFor(() => {
+        if ((!result || result === "caption-topics-copy-changed") && !readback) {
+            const restored = waitFor(() => {
                 const response = poll("caption-topics-restore");
                 return response === "caption-topics-restored" || response === "caption-topics-copy-changed";
             }, 2200, 0.25);
             checkStop();
+            if (restored === "caption-topics-restored") {
+                topicSkips = JSON.parse(poll("caption-topic-skips") || "[]");
+                return;
+            }
         }
         if (result === "caption-topics-copy-changed") {
             throw Error("平台编辑器改动了配文，请在 Safari 核对正文和话题。");

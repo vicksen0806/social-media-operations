@@ -72,6 +72,7 @@
     }
     if (mode === "manual-post-ready") return overseas?.manualPost() ? "available" : "wait";
     if (mode === "instagram-review-ready") return overseas?.instagramReviewReady() ? "available" : "wait";
+    if (mode === "instagram-cover-step") return ["edit", "编辑"].includes(overseas?.instagramStep()?.heading) ? "available" : "wait";
     if (mode === "facebook-handoff-ready") {
         return draft.platform === "facebook" && saved === "transferring" &&
             document.visibilityState === "visible" && document.hasFocus() &&
@@ -702,6 +703,9 @@
             }
             if (mode === "cover-begin") {
                 if (flow.applied) return "check 0";
+                if (draft.platform === "facebook" && flow.originalCover === undefined) {
+                    flow.originalCover = overseas.facebookSavedCover();
+                }
                 const input = overseas.coverInput();
                 if (!input) {
                     const control = overseas.coverControl();
@@ -736,13 +740,15 @@
                 data.items.add(file);
                 flow.input.files = data.files;
                 flow.applied = true;
-                if (["youtube", "instagram"].includes(draft.platform)) flow.coverFile = file;
+                flow.coverFile = file;
                 delete flow.parts;
                 flow.input.dispatchEvent(new Event("change", {bubbles: true}));
                 return "submitted";
             }
             if (mode === "cover-check") {
                 if (draft.platform === "facebook" && flow.save && overseas.manualPost()) {
+                    const savedCover = overseas.facebookSavedCover();
+                    if (!savedCover || savedCover === flow.originalCover) return "wait";
                     flow.accepted = true;
                     return "accepted";
                 }
@@ -754,7 +760,7 @@
                 }
                 const preview = overseas.coverPreview();
                 if (!flow.applied || !preview || preview === flow.before) return "wait";
-                if (["youtube", "instagram"].includes(draft.platform)) {
+                if (flow.coverFile) {
                     if (flow.previewUnderReview !== preview) {
                         flow.previewUnderReview = preview;
                         flow.previewMatches = false;
@@ -1278,7 +1284,8 @@
     }
     delete fields.instagramFile;
     const expectedTitle = normalize(draft.title);
-    const bodyToWrite = captionPlan?.initial ?? draft.body;
+    // Populate the base copy first. Trigger suggestion lookup with a separate edit in the active field.
+    const bodyToWrite = (overseas ? captionPlan?.lead : captionPlan?.initial) ?? draft.body;
     const expectedBody = comparableBody(bodyToWrite);
     const captionFlow = fields.captionTopicFlow;
     const matchesBody = text => text === expectedBody || (captionPlan && (
@@ -1295,6 +1302,8 @@
     const needsDraftSync = draftJS && !captionFlow && presentBody === expectedBody &&
         normalize(draftBlocks().map(block => block.textContent).join("\n")) !== expectedBody;
     const titleDifferent = Boolean(title && presentTitle !== expectedTitle);
+    const repairTikTokCopy = draftJS && captionFlow && !fields.repairedTikTokCopy &&
+        captionTopics.repeatsLead(presentBody, captionPlan);
     const bodyDifferent = !matchesBody(presentBody) || needsDraftSync;
     const automaticTitle = [fileStem, normalize(draft.fileName)];
     if (draft.platform === "youtube") automaticTitle.push(normalize(fileStem.replace(/[-_]+/g, " ")));
@@ -1321,11 +1330,11 @@
         return review;
     }
     delete fields.review;
-    if (titleConflict || bodyConflict) {
+    if (titleConflict || (bodyConflict && !repairTikTokCopy)) {
         if ((fields.titleAt || fields.bodyAt) && copyDiagnostics()) return "review-length";
         throw Error("投稿页的标题或正文与 Markdown 不一致，请在 Safari 核对。");
     }
-    if (saved === "ready" && (titleDifferent || bodyDifferent)) {
+    if (saved === "ready" && (titleDifferent || (bodyDifferent && !repairTikTokCopy))) {
         throw Error("已填草稿有改动，请在 Safari 核对。");
     }
 
@@ -1368,7 +1377,7 @@
     };
 
     const writeTitle = title && titleDifferent && (!fields.titleAt || Date.now() - fields.titleAt > 1800);
-    const writeBody = bodyDifferent && (!presentBody || autoCaption || needsDraftSync) &&
+    const writeBody = bodyDifferent && (!presentBody || autoCaption || needsDraftSync || repairTikTokCopy) &&
         (!fields.bodyAt || Date.now() - fields.bodyAt > 1800);
     if (verifyPassively && (writeTitle || writeBody)) return "needs-edit";
     if (writeTitle) {
@@ -1383,6 +1392,7 @@
         if (draftJS) {
             editor.focus();
             const doc = editor.ownerDocument;
+            if (!doc.hasFocus() || doc.activeElement !== editor) return "needs-edit";
             const nodes = [...editor.querySelectorAll('[data-offset-key] [data-text="true"]')]
                 .map(node => node.firstChild).filter(node => node?.nodeType === 3);
             const first = nodes[0];
@@ -1402,6 +1412,13 @@
                 return "wait";
             }
             fields.bodyAt = Date.now();
+            if (repairTikTokCopy) {
+                fields.repairedTikTokCopy = true;
+                fields.captionTopicFlow = {
+                    expected: bodyToWrite, complete: true, used: [],
+                    missing: draft.topics.map(name => "#" + name + "（编辑器改动了正文，待核对）")
+                };
+            }
             const clipboardData = new DataTransfer();
             clipboardData.setData("text/plain", bodyToWrite);
             editor.dispatchEvent(new ClipboardEvent("paste", {bubbles: true, cancelable: true, clipboardData}));

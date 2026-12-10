@@ -171,10 +171,31 @@
         }
         return {control, heading: reel?.heading || normalize(root.querySelector('h1,h2,[role="heading"]')?.innerText)};
     }
+    function instagramStep() {
+        if (platform !== "instagram") return null;
+        const dialog = unique(all(document, '[role="dialog"]').filter(visible));
+        const heading = normalize(dialog?.querySelector('h1,h2,[role="heading"]')?.innerText).toLowerCase();
+        return dialog && {dialog, heading};
+    }
+    function instagramCrop(state, dialog) {
+        if (state.originalCrop) return true;
+        const original = button(dialog, ["original", "原始比例", "原始"]);
+        if (original) {
+            original.click();
+            state.originalCrop = true;
+            state.advanceAt = Date.now() + 500;
+            return false;
+        }
+        const toggle = button(dialog, ["select crop", "选择裁切", "选择裁剪"]);
+        click(state, toggle);
+        return false;
+    }
     function advance(state) {
         if (!["instagram", "facebook"].includes(platform)) return false;
         const intake = instagramIntake();
         if (intake && normalize(intake.innerText).toLowerCase() === "ok") return click(state, intake);
+        const step = instagramStep();
+        if (["crop", "裁切", "裁剪"].includes(step?.heading) && !instagramCrop(state, step.dialog)) return false;
         const current = advanceControls();
         if (!current) return false;
         const {control, heading} = current;
@@ -199,10 +220,18 @@
         return Boolean(dialog && all(dialog, "video").some(video =>
             visible(video) && video.readyState >= 2 && Number.isFinite(video.duration) && video.duration > 0));
     }
+    function facebookSavedCover() {
+        const reel = facebookComposer(["reel settings"]);
+        if (!reel || !manualPost() || facebookComposer(["edit thumbnail"])) return "";
+        return all(reel.root, 'img[alt*="thumbnail" i], [class*="thumbnail" i] img')
+            .filter(img => visible(img) && img.complete && img.naturalWidth > 0)
+            .map(img => img.currentSrc || img.src).filter(Boolean).join("|");
+    }
     function tiktokCoverDialog() {
         if (platform !== "tiktok") return null;
-        return unique(all(document, '[role="dialog"]').filter(node =>
-            visible(node) && node.querySelector(".CoverEditor__mainPanel")));
+        return unique(all(document, '[role="dialog"]').filter(node => visible(node) &&
+            (node.querySelector(".CoverEditor__mainPanel") || button(node, ["upload cover image"]) &&
+                button(node, ["save"]) && button(node, ["cancel"]))));
     }
     function tiktokUploadReady() {
         return platform === "tiktok" && all(document, '.info-status.success, [data-e2e="upload-status"]').some(node =>
@@ -217,15 +246,18 @@
     function coverInput() {
         if (platform === "tiktok") {
             const dialog = tiktokCoverDialog();
-            return dialog && unique(all(dialog, '.ImageUpload__uploadArea input[type="file"]').filter(node =>
-                enabled(node) && /image\//i.test(node.accept)));
+            return dialog && unique(all(dialog, 'input[type="file"]').filter(node =>
+                enabled(node) && /image\/|\.(?:png|jpe?g|webp)/i.test(node.accept) && !/video/i.test(node.accept)));
         }
         if (configuration.coverInput) {
             const entry = unique(all(document, configuration.coverInput).filter(enabled));
             if (entry) return entry;
         }
+        const step = instagramStep();
+        if (platform === "instagram" && !["edit", "编辑"].includes(step?.heading)) return null;
         const thumbnailEditor = facebookComposer(["edit thumbnail"]);
-        const dialogs = thumbnailEditor ? [thumbnailEditor.root] :
+        if (platform === "facebook" && !thumbnailEditor) return null;
+        const dialogs = thumbnailEditor ? [thumbnailEditor.root] : step ? [step.dialog] :
             all(document, configuration.coverDialog).filter(visible);
         const inputs = new Set(dialogs.flatMap(dialog => all(dialog, 'input[type="file"]')
             .filter(node => enabled(node) && /image|\.(?:png|jpe?g|webp)/i.test(node.accept) && !/video/i.test(node.accept))));
@@ -233,7 +265,9 @@
     }
     function coverControl() {
         const reel = facebookComposer(["reel settings"]);
-        if (reel && manualPost()) return button(reel.root, ["add thumbnail", "edit thumbnail", "edit"]);
+        if (reel && manualPost()) return button(reel.root, ["add thumbnail", "edit thumbnail"]) ||
+            button(reel.root, ["edit"], '[class*="thumbnail" i] button, [class*="thumbnail" i] [role="button"]') ||
+            button(reel.root, ["edit"]);
         if (platform === "facebook") return null;
         if (platform === "tiktok") {
             // The editor accepts a custom image as soon as the upload is confirmed,
@@ -334,5 +368,6 @@
     }
 
     return {configuration, openComposer, advance, advanceControls, manualPost, youtubeVisibility, facebookComposer, facebookPreviewReady, facebookDropTarget, instagramReviewReady, instagramIntake, dropInstagramVideo,
-        coverInput, coverControl, coverPreview, coverConfirm, coverMatches, tiktokCoverDialog, tiktokCoverImage, tiktokUploadReady};
+        coverInput, coverControl, coverPreview, coverConfirm, coverMatches, tiktokCoverDialog, tiktokCoverImage, tiktokUploadReady,
+        instagramStep, facebookSavedCover};
 }

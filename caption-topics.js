@@ -29,11 +29,19 @@ const captionTopics = (() => {
             x: '[data-testid="typeaheadResult"], [data-testid="typeaheadDropdown"] [role="option"]',
             tiktok: '[data-e2e*="hashtag-suggestion" i] [role="option"], [class*="hashtag-suggestion" i] [role="option"], [data-e2e="mention-list"] [role="option"]',
             instagram: '[role="listbox"] [role="option"]',
-            youtube: 'ytcp-social-suggestions [role="option"], ytcp-social-suggestions tp-yt-paper-item, ytcp-hashtag-suggestions [role="option"]',
+            youtube: 'ytcp-social-suggestions :is([role="option"], tp-yt-paper-item, button), ytcp-hashtag-suggestions :is([role="option"], tp-yt-paper-item, button)',
             facebook: 'ul[role="listbox"] li[role="option"]'
         };
         const root = platform === "youtube" || platform === "instagram" ? dialog : doc;
         if (root) rows.push(...root.querySelectorAll(selectors[platform]));
+        if (platform === "instagram" && dialog) {
+            // Instagram's current web picker also exposes standalone buttons with post counts.
+            rows.push(...[...dialog.querySelectorAll('button,[role="button"]')].filter(row => {
+                const text = (row.innerText || row.textContent || "").trim();
+                return /^[#＃][\p{L}\p{M}\p{N}_\p{Cf}]+\s/iu.test(text) &&
+                    /\d[\d,.]*\s*(?:posts?|篇帖子|則貼文)\b/iu.test(text);
+            }));
+        }
         const control = row => {
             if (platform !== "facebook") return row;
             const found = [...row.querySelectorAll('div[role="none"][tabindex="-1"], button, [role="button"]')]
@@ -66,15 +74,18 @@ const captionTopics = (() => {
         while (walker.nextNode()) if (walker.currentNode.length) last = walker.currentNode;
         if (!replaceTail && value.startsWith(" ") && /[^\S\r\n]$/.test(last?.textContent || "")) value = value.slice(1);
         const range = doc.createRange();
-        const lastTopic = last?.parentElement.closest(nativeSelector);
+        const native = last?.parentElement.closest(nativeSelector);
+        const lastTopic = native && /^#[\p{L}\p{M}\p{N}_\p{Cf}]+$/u.test(native.textContent) ? native : null;
         if (replaceTail) {
-            if (!last?.textContent.endsWith(replaceTail)) return false;
+            // Controlled editors can leave a trailing space or invisible caret marker after a search.
+            const data = last?.textContent.replace(/[\s\u200b\u2060\ufeff]+$/u, "") || "";
+            if (!data.endsWith(replaceTail)) return false;
             if (lastTopic) {
                 if (lastTopic.textContent !== replaceTail) return false;
                 range.setStartBefore(lastTopic);
                 range.setEndAfter(lastTopic);
             } else {
-                range.setStart(last, last.length - replaceTail.length);
+                range.setStart(last, data.length - replaceTail.length);
                 range.setEnd(last, last.length);
             }
         } else {
@@ -198,7 +209,11 @@ const captionTopics = (() => {
     }
 
     function restore(editor, plan, flow, text) {
-        if (flow.complete) return compare(text) === compare(flow.expected) ? "caption-topics-restored" : "wait";
+        if (flow.complete) {
+            if (compare(text) !== compare(flow.expected)) return "wait";
+            if (editor.ownerDocument.activeElement === editor) editor.blur();
+            return "caption-topics-restored";
+        }
         const pending = flow.pending;
         const index = flow.index || 0;
         const prefix = flow.expected ?? plan.lead;
@@ -223,5 +238,13 @@ const captionTopics = (() => {
         return "wait";
     }
 
-    return {plan, step, compare, restore};
+    function repeatsLead(text, plan) {
+        const lead = compare(plan.lead);
+        if (!lead || !text.startsWith(lead)) return false;
+        const second = text.indexOf(lead, lead.length);
+        const onlyTags = value => value.replace(hashtag, "").trim() === "";
+        return second >= 0 && onlyTags(text.slice(lead.length, second)) && onlyTags(text.slice(second + lead.length));
+    }
+
+    return {plan, step, compare, restore, repeatsLead};
 })();
