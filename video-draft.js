@@ -77,6 +77,8 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
     const captionSource = readText(editorPath.replace(/video-fill\.js$/, "caption-topics.js"));
     const scheduleSource = draft.schedule ? readText(editorPath.replace(/video-fill\.js$/, "native-schedule.js")) : "null";
     const overseas = ["tiktok", "instagram", "youtube", "facebook"].includes(draft.platform);
+    const topicWorkTime = (draft.topics || []).reduce((time, name) =>
+        time + 20000 + (/\p{Script=Han}/u.test(name) ? Array.from(name).length * 5000 : 0), 5000);
     const overseasSource = overseas ? readText(editorPath.replace(/video-fill\.js$/, "overseas-video-fill.js")) : "null";
     const safari = Application("com.apple.Safari");
     const foreground = foregroundPath && $.NSFileHandle.fileHandleForUpdatingAtPath(foregroundPath);
@@ -786,7 +788,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
 
     function addTopics() {
         showStage("关联平台话题");
-        const deadline = Date.now() + Math.min(draft.topics.length * 20000 + 5000, 240000);
+        const deadline = Date.now() + topicWorkTime;
         while (Date.now() < deadline) {
             checkStop();
             const result = poll("topics");
@@ -818,7 +820,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
             checkStop();
             const state = stepBilibiliTags();
             return state !== "wait" && typeof state === "string" ? state : undefined;
-        }, 35000, 0.25);
+        }, Math.max(35000, topicWorkTime), 0.25);
         checkStop();
         if (result === "bilibili-tags-ready") {
             topicSkips = [];

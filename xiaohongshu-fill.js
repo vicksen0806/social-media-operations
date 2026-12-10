@@ -218,7 +218,7 @@
         }
         return true;
       };
-      async function findMatch(before, near) {
+      async function findMatch(before) {
         const since = Date.now();
         const timing = {};
         return waitForTopic(() => {
@@ -231,19 +231,22 @@
             (!option.name || option.name.toLowerCase() === tag.toLowerCase()));
           if (!matcher) return options.find(option => !option.create && option.name === tag)?.item;
           const settled = matcher.ready(timing, options, Date.now() - since);
-          const choice = matcher.choose(tag, options, {near, reserved: anchors.map(topicName).concat(tags.filter(name => name !== tag))});
+          const choice = matcher.choose(tag, options, {domestic: true, reserved: anchors.map(topicName).concat(tags.filter(name => name !== tag))});
           if (!settled || !choice || (choice.tier > 0 && Date.now() - since < 1300)) return false;
           selected = choice;
           return choice.item;
-        }, matcher ? (near ? 2400 : 1350) : (offer ? 800 : 4800));
+        }, matcher ? 2400 : (offer ? 800 : 4800));
       }
-      let match = await findMatch(priorNames, true);
-      if (!match && activeQuery !== query) {
-        if (!clearQuery(editor, activeQuery) || !document.execCommand("insertText", false, query)) {
+      let match = await findMatch(priorNames);
+      while (!match) {
+        const nextQuery = matcher ? matcher.nextDomesticQuery(tag, activeQuery) : (activeQuery !== query ? tag : null);
+        if (!nextQuery) break;
+        const next = "#" + nextQuery;
+        if (!clearQuery(editor, activeQuery) || !document.execCommand("insertText", false, next)) {
           throw new Error("请在 Safari 核对话题搜索词。");
         }
-        activeQuery = query;
-        match = await findMatch([], true);
+        activeQuery = next;
+        match = await findMatch([]);
       }
       if (match) {
         if (match !== true) {
@@ -252,7 +255,7 @@
             throw new Error("已点选 " + query + "，网页还未确认，请核对编辑器中的话题。");
           }
         }
-        const note = selected && matcher.receipt(tag, selected);
+        const note = selected && matcher.receipt(tag, selected, "#", activeQuery);
         if (note) topicNotes.push(note);
         confirmed.push("#" + (selected?.name ?? tag));
       } else {

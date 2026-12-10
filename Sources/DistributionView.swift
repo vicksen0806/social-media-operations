@@ -12,14 +12,15 @@ struct DistributionView: View {
         case video(VideoDraft, String)
         case photos(DistributionJob, DraftPlatform)
 
-        func open(for account: SafariTarget, batch: VideoDraftBatch? = nil, showInSafari: Bool,
+        func open(for account: SafariTarget, attempt: UUID, batch: VideoDraftBatch? = nil, showInSafari: Bool,
                   schedule: DistributionSchedule?, progress: @escaping @MainActor @Sendable (String) -> Void) async throws -> SafariDraftResult? {
             switch self {
             case .video(let draft, let token):
-                return try await draft.open(in: account, token: token, batch: batch, showInSafari: showInSafari,
+                return try await draft.open(in: account, token: DistributionJob.safariDraftToken(token, attempt: attempt),
+                                            batch: batch, showInSafari: showInSafari,
                                             schedule: schedule, progress: progress)
             case .photos(let job, let platform):
-                return try await job.openAndUploadSafariDraft(to: account, platform: platform, schedule: schedule)
+                return try await job.openAndUploadSafariDraft(to: account, platform: platform, attempt: attempt, schedule: schedule)
             }
         }
     }
@@ -610,20 +611,17 @@ struct DistributionView: View {
     }
 
     private func distribute(useSchedule: Bool = true) {
-        let selected = destinations
+        let queue = destinations
         guard distributionBlocker == nil, let media = materials.media else { return }
         focusedTopic = nil
-        let pending = selected.filter { !complete.contains($0) }
-        let queue = pending.isEmpty ? selected : pending
+        let attempt = UUID()
         let markdown = materials.markdown
         let covers = materials.covers
         let topicInputs = topicInputs
         let preset = useSchedule && scheduleEnabled ? schedulePreset : nil
         let customDate = scheduledDate
-        scheduleFailure = nil
+        resetResults()
         running = true
-        stopped = false
-        access = nil
         task = Task {
             defer {
                 stopped = Task.isCancelled
@@ -638,12 +636,12 @@ struct DistributionView: View {
                     try Task.checkCancellation()
                     let now = Date.now
                     guard let date = preset == .custom ? customDate :
-                        plannedDate(for: preset, after: now, platforms: selected.map(\.platform)) else {
+                        plannedDate(for: preset, after: now, platforms: queue.map(\.platform)) else {
                         throw DistributionError.message("未找到下一个可发布时段。")
                     }
                     let planned = DistributionSchedule(date: date, timeZone: preset.localTimeZone)
                     guard planned.timestamp > now.timeIntervalSince1970,
-                          planned.timestamp >= now.timeIntervalSince1970 + leadTime(for: selected.map(\.platform)) else {
+                          planned.timestamp >= now.timeIntervalSince1970 + leadTime(for: queue.map(\.platform)) else {
                         throw DistributionError.message("该时间已进入平台要求的提前量，请重新检查定时。")
                     }
                     schedule = planned
@@ -662,8 +660,6 @@ struct DistributionView: View {
                     guard !Task.isCancelled else { break }
                     stages[destination] = "正在准备素材"
                     defer { stages.removeValue(forKey: destination) }
-                    complete.remove(destination)
-                    topicNotices.removeValue(forKey: destination)
                     let platform = destination.platform
                     do {
                         var platformSchedule = schedule
@@ -693,7 +689,8 @@ struct DistributionView: View {
                             drafts[platform] = draft
                         }
                         try Task.checkCancellation()
-                        let result = try await draft.open(for: destination.account, batch: batch, showInSafari: destination == queue.first,
+                        let result = try await draft.open(for: destination.account, attempt: attempt, batch: batch,
+                                                          showInSafari: destination == queue.first,
                                                           schedule: platformSchedule) { current in
                             if stages[destination] != nil { stages[destination] = current }
                         }

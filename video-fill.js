@@ -166,6 +166,12 @@
         const fallback = inputs.filter(input => !input.accept.trim() && (!spec.upload || input.matches(spec.upload)));
         return fallback.length === 1 ? fallback[0] : null;
     };
+    const biliDropArea = input => {
+        const parent = input.closest(".upload-area");
+        if (parent && visible(parent)) return parent;
+        const zones = [...input.ownerDocument.querySelectorAll(".upload-area")].filter(visible);
+        return zones.length === 1 ? zones[0] : null;
+    };
 
     const state = window[stateKey];
     const getText = field => {
@@ -224,7 +230,7 @@
         }
         const pending = fields.bilibiliTag;
         if (pending?.selection && names.includes(pending.selection.name)) {
-            choices[pending.name] = {name: pending.selection.name, note: topicMatching.receipt(pending.name, pending.selection, "")};
+            choices[pending.name] = {name: pending.selection.name, note: topicMatching.receipt(pending.name, pending.selection, "", pending.query)};
             delete fields.bilibiliTag;
             return "wait";
         }
@@ -311,7 +317,7 @@
                 node.getAttribute("data-tag-name") || (node.innerText || "").split(/\r?\n/)[0]),
             metrics: node.innerText, create: topicMatching.isCreate(node.innerText)
         }));
-        const selected = topicMatching.choose(name, candidates, {reserved: names.concat(expected.filter(tag => tag !== name))});
+        const selected = topicMatching.choose(name, candidates, {domestic: true, reserved: names.concat(expected.filter(tag => tag !== name))});
         const stable = topicMatching.ready(pending, candidates, elapsed);
         if (selected && stable && (selected.tier === 0 || elapsed >= 1350)) {
             pending.selection = selected;
@@ -321,9 +327,10 @@
         }
         pending.create ||= topicMatching.offersCreation(name, candidates);
         if (elapsed < (pending.create && stable ? 1500 : 2200)) return "wait";
-        if (!selected && pending.query !== name) {
-            setBilibiliInput(input, name);
-            fields.bilibiliTag = {name, query: name, at: Date.now(), create: pending.create};
+        const nextQuery = !selected && topicMatching.nextDomesticQuery(name, pending.query);
+        if (nextQuery) {
+            setBilibiliInput(input, nextQuery);
+            fields.bilibiliTag = {name, query: nextQuery, at: Date.now(), create: pending.create};
             return "wait";
         }
         setBilibiliInput(input, "");
@@ -507,7 +514,7 @@
             return "topics-ready";
         }
         if (flow.selected && attached().includes(flow.selected.name)) {
-            choices[name] = {name: flow.selected.name, note: topicMatching.receipt(name, flow.selected)};
+            choices[name] = {name: flow.selected.name, note: topicMatching.receipt(name, flow.selected, "#", flow.query)};
             advance();
             return "topics-working";
         }
@@ -589,8 +596,8 @@
         if (flow.phase === "xhs-retry") {
             if (Date.now() - flow.at < 450) return "topics-working";
             focus();
-            if (!insert(flow.search.query)) throw Error("小红书未接收话题搜索词 " + flow.search.query);
-            flow.query = flow.search.query;
+            if (!insert(fullQuery)) throw Error("小红书未接收话题搜索词 " + fullQuery);
+            flow.query = fullQuery;
             flow.phase = "search";
             flow.at = Date.now();
             return "topics-working";
@@ -652,27 +659,23 @@
         const search = flow.search ||= {};
         const reserved = attached().concat(videoTopics.filter(original => original !== name));
         flow.createSeen ||= topicMatching.offersCreation(name, candidates);
-        const selected = topicMatching.choose(name, candidates, {reserved});
+        const selected = topicMatching.choose(name, candidates, {domestic: true, reserved});
         const stable = topicMatching.ready(search, candidates, elapsed);
         const fallbackReady = stable && elapsed >= 1500;
-        const retry = !flow.retryQuery && preferredQuery !== query && !selected;
+        const searchTimeout = flow.retryQuery ? 2600 : isDouyin ? 5500 : 3000;
         if (selected && stable && (selected.tier === 0 || fallbackReady)) {
             flow.selected = selected;
             flow.phase = "selected";
             flow.at = Date.now();
             selected.node.click();
-        } else if (fallbackReady && flow.createSeen && !selected || elapsed >= (isDouyin ? 5500 : 3000)) {
+        } else if (fallbackReady && flow.createSeen && !selected || elapsed >= searchTimeout) {
             if (!eraseTopicText(editor, flow.query)) throw Error("请在 Safari 核对尚未关联的话题 " + flow.query);
-            if (retry && isDouyin) {
-                flow.retryQuery = query;
+            const nextQuery = !selected && topicMatching.nextDomesticQuery(name, flow.query);
+            if (nextQuery || (!isDouyin && !flow.retryQuery && !selected)) {
+                flow.retryQuery = nextQuery ? "#" + nextQuery : query;
                 delete flow.search;
                 flow.query = null;
-                flow.phase = null;
-            } else if (retry || (!isDouyin && !flow.retryQuery && !selected)) {
-                flow.retryQuery = query;
-                flow.search = {query};
-                flow.query = null;
-                flow.phase = "xhs-retry";
+                flow.phase = isDouyin ? null : "xhs-retry";
                 flow.at = Date.now();
             } else {
                 flow.missing.push({name, message: topicMatching.skipped(name, flow.createSeen ? [{create:true}] : candidates)});
@@ -1145,8 +1148,7 @@
         if (saved === "ready") return "submitted";
         if (saved === "submitted") {
             // Beta 4 marked the outer control as submitted even when no file reached the uploader.
-            const emptyLegacyDraft = draft.platform === "bilibili" && !state?.submittedAt &&
-                find(".upload-area").some(visible) && fileInput()?.files.length === 0;
+            const emptyLegacyDraft = draft.platform === "bilibili" && !state?.submittedAt && fileInput()?.files.length === 0;
             if (!emptyLegacyDraft) return "submitted";
             sessionStorage.removeItem(key);
         }
@@ -1192,13 +1194,15 @@
         const data = new DataTransfer();
         data.items.add(new File(state.chunks, draft.fileName, {type: draft.mimeType}));
         if (draft.platform === "bilibili") {
-            // Bilibili handles the file through the visible drop zone.
-            const dropArea = one(".upload-area");
-            if (!dropArea) throw Error("找不到 B 站上传区。");
-            store("submitted");
-            window[stateKey] = {token, submittedAt: Date.now()};
-            dropArea.dispatchEvent(new DragEvent("drop", {bubbles: true, cancelable: true, dataTransfer: data}));
-            return "submitted";
+            // Some upload layouts only expose the file input. Prefer its own drop zone when present.
+            const dropArea = biliDropArea(state.input);
+            if (dropArea) {
+                store("submitted");
+                window[stateKey] = {token, submittedAt: Date.now()};
+                const DropEvent = dropArea.ownerDocument.defaultView.DragEvent;
+                dropArea.dispatchEvent(new DropEvent("drop", {bubbles: true, cancelable: true, dataTransfer: data}));
+                return "submitted";
+            }
         }
         const reelDropTarget = overseas?.facebookDropTarget();
         if (reelDropTarget) {
@@ -1297,7 +1301,7 @@
             }
             return "advance-composer";
         }
-        if (draft.platform === "bilibili" && saved === "submitted" && find(".upload-area").some(visible)) {
+        if (draft.platform === "bilibili" && saved === "submitted" && fileInput()) {
             fields.submittedAt ||= Date.now();
             if (Date.now() - fields.submittedAt >= 20000) {
                 sessionStorage.removeItem(key);

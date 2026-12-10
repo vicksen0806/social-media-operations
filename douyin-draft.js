@@ -130,6 +130,8 @@ function prepare([payloadPath, editorPath, token, profile]) {
     const script=readFile(editorPath).trim();
     const matcher = readFile(editorPath.replace(/[^/]+$/, "topic-matching.js"));
     const text=JSON.stringify({title:payload.title,body:payload.body,count:payload.images?.length ?? 2});
+    const tailTopics = payload.body.match(/(?:^|\s)((?:#[^#\s]+\s*)+)$/u)?.[1].trim().split(/\s+/) || [];
+    const topicSearchTime = tailTopics.reduce((time, tag) => time + (/\p{Script=Han}/u.test(tag) ? Array.from(tag).length * 5 : 0), 45);
     // The upload form and editor share a document during the site's SPA transition.
     // Only this document may resume an interrupted fill. A manually opened tab is read-only.
     const canResume = startedUpload || evaluate("return window.__cwDyUpload===token && history.state?.contentWorkflowDouyin!==token");
@@ -144,7 +146,7 @@ function prepare([payloadPath, editorPath, token, profile]) {
             return true;
         }
         return false;
-    },45,"图片或文案尚未完整核对，请在抖音编辑页检查。");
+    },topicSearchTime,"图片或文案尚未完整核对，请在抖音编辑页检查。");
     const receipt = JSON.parse(evaluate("return JSON.stringify(window.__cwDyTopicReceipt || {});"));
     const status = fillSchedule(payload.schedule);
     return [status, ...(receipt.notes || []).map(note => "TOPIC " + note),

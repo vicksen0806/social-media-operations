@@ -82,10 +82,15 @@
     const state = probeOnly ? {} :
         window[stateKey]?.timestamp === timestamp ? window[stateKey] : (window[stateKey] = {timestamp});
     state.status = "未找到定时入口";
-    const prepareClick = (control, reason) => {
+    const prepareClick = (control, reason, timeOption = false) => {
         if (!control || !available(control) || Date.now() < (state.nextClick || 0) || state[reason] === control) return false;
         state[reason] = control;
         state.nextClick = Date.now() + 500;
+        if (timeOption) {
+            control.scrollIntoView({block: "nearest", inline: "nearest"});
+            control.dispatchEvent(new MouseEvent("mousedown", {bubbles: true, cancelable: true}));
+            control.dispatchEvent(new MouseEvent("mouseup", {bubbles: true, cancelable: true}));
+        }
         if (typeof control.click === "function") control.click();
         else control.dispatchEvent(new MouseEvent("click", {bubbles: true, cancelable: true}));
         return true;
@@ -436,20 +441,32 @@
                     }
                     return "wait";
                 }
-                const columns = all(".d-timepicker-body .d-timepicker-timebar", picker).filter(visible);
+                const columns = all(".d-timepicker-timebar", picker).filter(visible);
                 if (columns.length === 2) {
-                    const currentTime = readTime(current[2])?.split(":") || [];
-                    const index = currentTime[0] === pad(hour) ? 1 : 0;
-                    const wanted = index === 0 ? hour : minute;
-                    const option = only(all(".d-timepicker-time", columns[index]).filter(node => {
-                        const number = normalize(node.innerText).match(/^(\d{1,2})\s*(?:时|分)?$/);
-                        return number && Number(number[1]) === wanted && available(node) &&
-                            !node.matches(".disabled, .d-timepicker-time-disabled");
-                    }));
-                    if (option && Date.now() >= (state.nextClick || 0)) {
-                        option.scrollIntoView({block: "nearest", inline: "nearest"});
-                        prepareClick(option, "xhsTime:" + index);
+                    const committed = readTime(current[2]).split(":").map(Number);
+                    const clicks = state.xhsTimeClicks ||= [];
+                    const readOption = node => {
+                        const match = normalize(node.innerText).match(/^(\d{1,2})\s*(?:时|分)?$/);
+                        return match ? Number(match[1]) : undefined;
+                    };
+                    // The picker can keep the input's old hour and minute until both values are committed on close.
+                    for (const [index, wanted] of [hour, minute].entries()) {
+                        const options = all(".d-timepicker-time", columns[index]);
+                        const selected = only(options.filter(node => node.matches('[aria-selected="true"], [aria-checked="true"]') ||
+                            [...node.classList].some(name => /(?:^|[-_])(?:selected|active)$/.test(name))));
+                        const previous = clicks[index];
+                        if ((selected ? readOption(selected) : previous?.value ?? committed[index]) === wanted) continue;
+                        const option = only(options.filter(node => available(node) &&
+                            !node.matches(".disabled, .d-timepicker-time-disabled") && readOption(node) === wanted));
+                        if (!option || Date.now() < (state.nextClick || 0)) return "wait";
+                        const attempts = previous?.node === option ? previous.attempts : 0;
+                        if (attempts >= 2) return "wait";
+                        const reason = "xhsTime:" + index;
+                        delete state[reason];
+                        if (prepareClick(option, reason, true)) clicks[index] = {node: option, value: wanted, attempts: attempts + 1};
+                        return "wait";
                     }
+                    dismissPicker("xhsDismissPicker");
                 }
                 return "wait";
             }
@@ -457,20 +474,29 @@
                 state.xhsPickerWasOpen = false;
                 delete state.xhsDismissPicker;
                 delete state.xhsOpenPicker;
+                delete state.xhsFocusRetry;
                 delete state.xhsOpenCalendarIcon;
                 delete state.xhsDay;
+                delete state.xhsTimeClicks;
                 delete state["xhsTime:0"];
                 delete state["xhsTime:1"];
             }
             if (!correct) {
                 delete state.verifiedAt;
                 if (combined.matches(".d-datepicker-input-filter input")) {
-                    if (state.xhsOpenPicker !== combined && Date.now() >= (state.nextClick || 0)) {
+                    if (Date.now() < (state.nextClick || 0)) return "wait";
+                    if (state.xhsOpenPicker !== combined) {
                         state.xhsOpenPicker = combined;
                         state.nextClick = Date.now() + 500;
                         // In the current composer, the date picker wrapper opens on focusin.
                         if (document.activeElement === combined) combined.blur();
                         combined.focus({preventScroll: true});
+                    } else if (state.xhsFocusRetry !== combined) {
+                        state.xhsFocusRetry = combined;
+                        state.nextClick = Date.now() + 500;
+                        combined.dispatchEvent(new FocusEvent("focusin", {bubbles: true}));
+                    } else {
+                        prepareClick(unique("svg", combined.closest(".date-picker-container") || scope) || combined, "xhsOpenCalendarIcon");
                     }
                     return "wait";
                 }

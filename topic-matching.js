@@ -1,6 +1,7 @@
 const topicMatching = (() => {
     const name = value => (value || "").trim().replace(/^[#＃][ \t]*/, "");
     const searchName = value => name(value).replace(/[A-ZＡ-Ｚ]/g, letter => letter.toLowerCase());
+    const hasChinese = value => /\p{Script=Han}/u.test(value);
     const folded = value => name(value).normalize("NFC")
         .replace(/[\u00ad\u200b-\u200f\u202a-\u202e\u2060\ufeff]/g, "")
         .replace(/[Ａ-Ｚａ-ｚ０-９＿]/g, char => String.fromCharCode(char.charCodeAt(0) - 0xfee0))
@@ -44,8 +45,17 @@ const topicMatching = (() => {
         return {value, views, label: match[0].trim().replace(/^[^\d]+/, "")};
     }
 
-    function choose(requested, candidates, {near = true, reserved = [], joinedSuffix = false} = {}) {
-        const maxTier = near ? 2 : 1;
+    function nextDomesticQuery(requested, current) {
+        const original = name(requested);
+        const query = name(current);
+        if (query !== original && query === searchName(original)) return original;
+        if (!hasChinese(original)) return null;
+        const shortened = Array.from(query).slice(0, -1).join("");
+        return hasChinese(shortened) ? shortened : null;
+    }
+
+    function choose(requested, candidates, {near = true, reserved = [], joinedSuffix = false, domestic = false} = {}) {
+        const maxTier = domestic && hasChinese(requested) ? Infinity : near ? 2 : 1;
         const used = new Set(reserved.map(folded));
         const ranked = candidates.filter(item => item.name && !item.create && !used.has(folded(item.name)))
             .map(item => ({...item, tier: tier(requested, item.name, joinedSuffix), count: popularity(item.metrics, item.name)}))
@@ -66,10 +76,11 @@ const topicMatching = (() => {
         return elapsed >= minimum && Date.now() - flow.stableAt >= 250;
     }
 
-    function receipt(requested, selected, prefix = "#") {
+    function receipt(requested, selected, prefix = "#", query = requested) {
+        const shortened = folded(requested) !== folded(query) ? "，缩短为「" + name(query) + "」后找到推荐" : "";
         return folded(requested) === folded(selected.name) ? null :
             "无完全同名，已用推荐 " + prefix + requested + " → " + prefix + selected.name +
-            (selected.count ? "（" + selected.count.label + "）" : "");
+            (selected.count ? "（" + selected.count.label + "）" : "") + shortened;
     }
 
     function isCreate(text) {
@@ -127,5 +138,5 @@ const topicMatching = (() => {
         return lists.flatMap(list => [...(list?.querySelectorAll('[role="option"]') || [])]);
     }
 
-    return {name, searchName, folded, tier, choose, ready, receipt, popularity, candidates, linkedOptions, isCreate, offersCreation, skipped, limitNotice};
+    return {name, searchName, nextDomesticQuery, folded, tier, choose, ready, receipt, popularity, candidates, linkedOptions, isCreate, offersCreation, skipped, limitNotice};
 })();

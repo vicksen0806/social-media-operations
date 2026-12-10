@@ -119,8 +119,15 @@ extension DistributionJob {
         return file("." + prefix + "-draft-ready-" + profile.rawValue.replacingOccurrences(of: " ", with: "-").lowercased() + suffix)
     }
 
-    private func matchesReceipt(_ token: String, for profile: SafariTarget, platform: DraftPlatform) -> Bool {
-        (try? String(contentsOf: safariReceipt(for: profile, platform: platform), encoding: .utf8)) == token
+    private func receivedDraftToken(_ digest: String, for profile: SafariTarget, platform: DraftPlatform) -> String? {
+        guard let receipt = try? String(contentsOf: safariReceipt(for: profile, platform: platform), encoding: .utf8) else { return nil }
+        let parts = receipt.split(separator: "\n")
+        guard let savedDigest = parts.first, savedDigest == digest[...] else { return nil }
+        return parts.dropFirst().first.map(String.init) ?? digest
+    }
+
+    static func safariDraftToken(_ digest: String, attempt: UUID) -> String {
+        SHA256.hash(data: Data((digest + ":" + attempt.uuidString).utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
     // Include the project name so two independent projects can use identical assets.
@@ -141,12 +148,13 @@ extension DistributionJob {
               profiles.allSatisfy({ FileManager.default.fileExists(atPath: safariReceipt(for: $0, platform: platform).path) }),
               let payload = try? safariDraft(platform) else { return false }
         let token = draftID(payload)
-        return profiles.allSatisfy { matchesReceipt(token, for: $0, platform: platform) }
+        return profiles.allSatisfy { receivedDraftToken(token, for: $0, platform: platform) != nil }
     }
 
     func showSafariDraft(profile: SafariTarget, platform: DraftPlatform) async throws {
         let token = try await Task.detached(priority: .userInitiated) {
-            self.draftID(try self.safariDraft(platform))
+            let digest = self.draftID(try self.safariDraft(platform))
+            return self.receivedDraftToken(digest, for: profile, platform: platform) ?? digest
         }.value
         guard let driver = Bundle.main.url(forResource: platform.driver, withExtension: "js") else {
             throw DistributionError.message("缺少 Safari 草稿组件")
@@ -180,22 +188,23 @@ extension DistributionJob {
     }
 
     func openAndUploadSafariDraft(to target: SafariTarget, platform: DraftPlatform = .xiaohongshu,
-                                  schedule: DistributionSchedule? = nil) async throws -> SafariDraftResult? {
+                                  attempt: UUID, schedule: DistributionSchedule? = nil) async throws -> SafariDraftResult? {
         let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("safari-draft-\(UUID())", isDirectory: true)
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: scratch) }
         return try await prepareSafariDraft(in: scratch, target: target, platform: platform,
-                                            skipCompleted: false, schedule: schedule)
+                                            attempt: attempt, schedule: schedule)
     }
 
     @discardableResult
     func prepareSafariDraft(in scratch: URL, target: SafariTarget, platform: DraftPlatform = .xiaohongshu,
-                           skipCompleted: Bool = true, schedule: DistributionSchedule? = nil) async throws -> SafariDraftResult? {
+                           attempt: UUID? = nil, schedule: DistributionSchedule? = nil) async throws -> SafariDraftResult? {
         let profiles = target.profiles
         guard !profiles.isEmpty else { return nil }
         let payload = try safariDraft(platform)
-        let token = draftID(payload)
-        let pending = profiles.filter { !skipCompleted || !matchesReceipt(token, for: $0, platform: platform) }
+        let digest = draftID(payload)
+        let token = attempt.map { Self.safariDraftToken(digest, attempt: $0) } ?? digest
+        let pending = profiles.filter { attempt != nil || receivedDraftToken(digest, for: $0, platform: platform) == nil }
         if pending.isEmpty { return nil }
         guard let driver = Bundle.main.url(forResource: platform.driver, withExtension: "js"),
               let editor = Bundle.main.url(forResource: platform.editor, withExtension: "js") else {
@@ -227,7 +236,8 @@ extension DistributionJob {
                         throw DistributionError.message("Safari 已收到开窗请求，但尚未确认 " + profile.rawValue + " 的窗口，请检查后重试")
                     }
                 }
-                try token.write(to: safariReceipt(for: profile, platform: platform), atomically: true, encoding: .utf8)
+                let receipt = attempt == nil ? digest : digest + "\n" + token
+                try receipt.write(to: safariReceipt(for: profile, platform: platform), atomically: true, encoding: .utf8)
                 finished.append(profile.rawValue)
             } catch let access as SafariAccess {
                 throw access
