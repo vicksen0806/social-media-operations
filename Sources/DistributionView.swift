@@ -113,7 +113,7 @@ struct DistributionView: View {
     private var distributionBlocker: String? {
         if running { return "Studio 正在处理任务，请稍候。" }
         if switchingTimeZone { return "请等待系统时区切换完成。" }
-        if !choosingError.isEmpty { return "请检查所选文件。" }
+        if !choosingError.isEmpty { return choosingError }
         guard materials.media != nil else { return "请选择视频或图片。" }
         let selected = platforms.filter { account($0).wrappedValue != .none }
         guard !selected.isEmpty else { return "请选择至少一个平台的分发账号。" }
@@ -128,13 +128,20 @@ struct DistributionView: View {
                 return "国内、国外平台请按对应方案分开分发，或选自定义统一时间。"
             }
         }
-        let invalidTopics = selected.filter { topicIssue(for: $0) != nil }
-        if !invalidTopics.isEmpty {
-            return "请修改" + invalidTopics.map(\.name).joined(separator: "、") + "的话题。"
+        var problems = selected.compactMap { platform in
+            (topicIssue(for: platform) ?? materialIssue(for: platform)).map { platform.name + " · " + $0 }
         }
-        let blocked = selected.filter { issue(for: $0) != nil }
-        guard !blocked.isEmpty else { return nil }
-        return "请检查" + blocked.map(\.name).joined(separator: "、") + "的平台提示。"
+        if let markdown = materials.markdown {
+            var seen = Set<String>()
+            let copyProblems = selected.compactMap { copyIssue(for: $0) }.filter { seen.insert($0).inserted }
+            if !copyProblems.isEmpty {
+                problems.append("配文「" + markdown.lastPathComponent + "」\n" + copyProblems.joined(separator: "\n")
+                                + "\n修改后点「重新读取」。")
+            }
+        } else {
+            problems.append("请选择配文 Markdown 文件。")
+        }
+        return problems.isEmpty ? nil : problems.joined(separator: "\n")
     }
 
     var body: some View {
@@ -155,7 +162,7 @@ struct DistributionView: View {
                             .help("清空当前项目、文件和话题")
                     }
                     mediaInputs
-                    sourceRow("配文", file: materials.markdown, action: chooseCopy) {
+                    sourceRow("配文", file: materials.markdown, action: chooseCopy, reload: reloadCopy) {
                         materials.markdown = nil
                         copy = ""
                         resetResults()
@@ -187,6 +194,8 @@ struct DistributionView: View {
                         if hasDistributionInput || running || scheduleFailure != nil {
                             Text(scheduleFailure ?? blocker ?? "检查各平台草稿后，可在 Safari 发布。")
                                 .font(.caption).foregroundStyle(scheduleFailure == nil && blocker == nil ? Color.secondary : .orange)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .textSelection(.enabled)
                         }
                         Spacer()
                         if let task {
@@ -391,7 +400,8 @@ struct DistributionView: View {
             if let issue = topicIssue(for: platform) {
                 Text(issue).font(.caption).foregroundStyle(.red)
             }
-            if account(platform).wrappedValue != .none, let issue = issue(for: platform) {
+            if account(platform).wrappedValue != .none,
+               let issue = materialIssue(for: platform) ?? (materials.markdown == nil ? nil : copyIssue(for: platform)) {
                 Text(issue).font(.caption).foregroundStyle(.secondary)
             }
             if materials.media?.video != nil, let post = try? post(for: platform),
@@ -416,7 +426,7 @@ struct DistributionView: View {
         }
     }
 
-    private func sourceRow(_ name: String, file: URL?, action: @escaping () -> Void,
+    private func sourceRow(_ name: String, file: URL?, action: @escaping () -> Void, reload: (() -> Void)? = nil,
                            remove: @escaping () -> Void) -> some View {
         HStack {
             Text(name).fontWeight(.medium).frame(width: 90, alignment: .leading)
@@ -429,6 +439,9 @@ struct DistributionView: View {
                 Text("待选择").foregroundStyle(.secondary)
             }
             Spacer()
+            if file != nil, let reload {
+                Button("重新读取", action: reload).help("重新读取修改后的配文文件")
+            }
             Button(file == nil ? "选择" : "更换", action: action).accessibilityLabel("选择" + name)
         }
     }
@@ -450,7 +463,7 @@ struct DistributionView: View {
         return .init(title: post.title, body: PublicationTopics.formattedCaption(body, for: platform))
     }
 
-    private func issue(for platform: VideoDraftPlatform) -> String? {
+    private func materialIssue(for platform: VideoDraftPlatform) -> String? {
         switch materials.media {
         case .video:
             let missing = platform.coverSlots.filter { materials.covers[$0] == nil }.map(\.rawValue)
@@ -461,6 +474,11 @@ struct DistributionView: View {
         case nil:
             return "请选择视频或图片。"
         }
+        return nil
+    }
+
+    private func copyIssue(for platform: VideoDraftPlatform) -> String? {
+        if materials.media?.images.isEmpty == false && DraftPlatform(rawValue: platform.rawValue) == nil { return nil }
         do { _ = try post(for: platform); return nil }
         catch { return error.localizedDescription }
     }
@@ -479,7 +497,7 @@ struct DistributionView: View {
         guard let folder = pick(types: [], directory: true).first else { return }
         do {
             let selected = try VideoMaterials.loadProject(folder)
-            let text = try selected.markdown.map { try String(contentsOf: $0, encoding: .utf8) } ?? ""
+            let text = try selected.markdown.map(readCopy) ?? ""
             if selected.project != materials.project { topicInputs.removeAll() }
             materials = selected
             applyCopy(text)
@@ -506,9 +524,22 @@ struct DistributionView: View {
         let types = ["md", "markdown"].compactMap { UTType(filenameExtension: $0) }
         guard let url = pick(types: types).first else { return }
         do {
-            let text = try String(contentsOf: url, encoding: .utf8)
+            let text = try readCopy(url)
             materials.markdown = url
             applyCopy(text)
+        } catch { choosingError = error.localizedDescription }
+    }
+
+    private func readCopy(_ url: URL) throws -> String {
+        do { return try String(contentsOf: url, encoding: .utf8) }
+        catch { throw DistributionError.message("无法读取配文「\(url.lastPathComponent)」。\(error.localizedDescription)") }
+    }
+
+    private func reloadCopy() {
+        guard let url = materials.markdown else { return }
+        do {
+            copy = try readCopy(url)
+            resetResults()
         } catch { choosingError = error.localizedDescription }
     }
 

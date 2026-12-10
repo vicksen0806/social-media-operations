@@ -205,6 +205,17 @@ struct PublicationPacket {
                 let end = offset + 1 < sections.count ? sections[offset + 1].index : lines.count
                 return lines[(section.index + 1)..<end]
             }
+            if requireDedicatedCopy, ["douyin", "xiaohongshu", "bilibili"].contains(key),
+               sharedSections.count == 1, let section = sharedSections.first {
+                let content = section.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+                if content.isEmpty || content == "待定" || content == "待定。" {
+                    let problem = content.isEmpty ? "为空" : "只有占位文字「待定」"
+                    let instruction = key == "bilibili"
+                        ? "请补写 B 站版、小红书版或共用正文作为 B 站简介。"
+                        : "请补写「### \(name)版」，填写「#### 标题」和「#### 正文」。"
+                    throw DistributionError.message("「## 发布文案」\(problem)。" + instruction)
+                }
+            }
             if let post = try platformPost(in: sharedSections, requested: requested, titleOverride: titleOverride) { return post }
             if requireDedicatedCopy && (key == "douyin" || key == "xiaohongshu") {
                 throw DistributionError.message("缺少" + name + "专属文案，请在「发布文案」下补充「" + name + "版」的标题和正文。")
@@ -266,13 +277,16 @@ struct PublicationPacket {
             }
         }
         guard !matchingBlocks.isEmpty else { return nil }
-        guard matchingBlocks.count == 1 else { throw DistributionError.message(requested.name + "分区重复") }
+        guard matchingBlocks.count == 1 else {
+            throw DistributionError.message("「## 发布文案」下的「### \(requested.name)版」重复，请保留一个分区。")
+        }
         let body = matchingBlocks[0].map { line in
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             return ["#### 标题", "#### 正文", "#### 标题/正文"].contains(trimmed) ? String(trimmed.dropFirst()) : line
         }
         let text = (["## " + requested.name] + body).joined(separator: "\n")
-        return try parseSections(text, sections: [requested], requested: requested, titleOverride: titleOverride)[requested.key]
+        return try parseSections(text, sections: [requested], requested: requested, titleOverride: titleOverride,
+                                 nested: true)[requested.key]
     }
 
     private static func overseasPost(title: String, body: String, key: String) throws -> Post {
@@ -289,16 +303,33 @@ struct PublicationPacket {
         return String(line.dropFirst(3)).trimmingCharacters(in: .whitespaces)
     }
 
-    private static func parseSections(_ text: String, sections: [Section], requested: Section?, titleOverride: String? = nil) throws -> [String:Post] {
+    private static func parseSections(_ text: String, sections: [Section], requested: Section?,
+                                      titleOverride: String? = nil, nested: Bool = false) throws -> [String:Post] {
         var posts = [String:Post](), platform: Section?, title = "", lines = [String]()
         var field = ""
+        var fields = Set<String>()
+        let headingMarker = nested ? "#### " : "### "
         func finish() throws {
             guard let platform else { return }
             let body = lines.joined(separator:"\n").trimmingCharacters(in:.whitespacesAndNewlines)
             let post = Post(title: titleOverride ?? title, body: body)
             let draft = platform.key == "xianyu" ? post.forXianyu : post
-            guard !draft.body.isEmpty, platform.bodyOnly || !post.title.isEmpty else {
-                throw DistributionError.message("请检查" + platform.name + "的标题和正文")
+            let section = nested ? "「## 发布文案」下的「### \(platform.name)版」" : "「## \(platform.name)」"
+            var problems: [String] = []
+            if !platform.bodyOnly && post.title.isEmpty {
+                let heading = headingMarker + (platform.usesEnglishFields ? "Title" : "标题")
+                problems.append(fields.contains("标题") ? "「\(heading)」没有内容" : "缺少「\(heading)」")
+            }
+            if draft.body.isEmpty {
+                let heading = headingMarker + (platform.usesEnglishFields ? "Description" : "正文")
+                if platform.bodyOnly {
+                    problems.append("正文为空")
+                } else {
+                    problems.append(fields.contains("正文") ? "「\(heading)」没有内容" : "缺少「\(heading)」")
+                }
+            }
+            if !problems.isEmpty {
+                throw DistributionError.message(section + problems.joined(separator: "，") + "。")
             }
             guard posts[platform.key] == nil else { throw DistributionError.message(platform.name + "分区重复") }
             posts[platform.key] = draft
@@ -314,20 +345,25 @@ struct PublicationPacket {
                     guard let next else { throw DistributionError.message("无法识别平台：" + name) }
                     platform = next
                 }
-                title = ""; lines = []; field = platform?.bodyOnly == true ? "正文" : ""
+                title = ""; lines = []; fields = []; field = platform?.bodyOnly == true ? "正文" : ""
             } else if let platform {
                 if platform.usesEnglishFields {
-                    if line.lowercased() == "### title" { field = "标题"; continue }
-                    if line.lowercased() == "### description" { field = "正文"; continue }
+                    if line.lowercased() == "### title" { field = "标题"; fields.insert(field); continue }
+                    if line.lowercased() == "### description" { field = "正文"; fields.insert(field); continue }
                 } else {
-                    if line == "### 标题" { field = "标题"; continue }
-                    if line == "### 正文" || line == "### 标题/正文" { field = "正文"; continue }
+                    if line == "### 标题" { field = "标题"; fields.insert(field); continue }
+                    if line == "### 正文" || line == "### 标题/正文" { field = "正文"; fields.insert(field); continue }
                 }
                 if field == "正文" { lines.append(raw) }
                 else if !line.isEmpty {
-                    guard field == "标题", title.isEmpty else {
-                        let fields = platform.usesEnglishFields ? "### Title 和 ### Description" : "### 标题 和 ### 正文"
-                        throw DistributionError.message("请按示例使用 " + fields)
+                    let section = nested ? "「## 发布文案」下的「### \(platform.name)版」" : "「## \(platform.name)」"
+                    let titleHeading = headingMarker + (platform.usesEnglishFields ? "Title" : "标题")
+                    let bodyHeading = headingMarker + (platform.usesEnglishFields ? "Description" : "正文")
+                    guard field == "标题" else {
+                        throw DistributionError.message(section + "有文字位于标题或正文之外。请将内容放在「\(titleHeading)」或「\(bodyHeading)」下。")
+                    }
+                    guard title.isEmpty else {
+                        throw DistributionError.message(section + "的「\(titleHeading)」只能写一行，正文请放在「\(bodyHeading)」下。")
                     }
                     title = line
                 }
