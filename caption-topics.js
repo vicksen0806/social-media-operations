@@ -291,11 +291,6 @@ const captionTopics = (() => {
             return missing.length ? "caption-topics-review " + JSON.stringify(missing) : "caption-topics-ready";
         }
         const next = plan.steps[flow.index];
-        if (!flow.pending && platform === "instagram" && next && flow.used.length >= 5) {
-            flow.missing.push(...plan.steps.slice(flow.index).map(item => "#" + item.name + "（Instagram 每条 Reel 最多 5 个话题）"));
-            flow.index = plan.steps.length;
-            return "wait";
-        }
         if (!next) {
             const complete = flow.expected + plan.tail;
             if (actual !== compare(complete)) {

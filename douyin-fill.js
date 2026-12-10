@@ -76,6 +76,8 @@
     const advance = phase => { state.phase=phase; state.at=Date.now(); };
     const waited = ms => Date.now()-state.at > ms;
     const tag=tags[state.index];
+    const limit = tags.length && topicMatching.limitNotice(document, visible);
+    if (limit) throw Error("抖音话题数量受限 · " + limit);
     if (state.phase==="body") {
         if (body()!==expected(state.index)) return "WAIT";
         if (!tag) {

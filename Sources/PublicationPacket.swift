@@ -30,9 +30,18 @@ struct PublicationTopics: Sendable {
 
     static func routed(_ inputs: [VideoDraftPlatform: String], to platform: VideoDraftPlatform) throws -> [String]? {
         let names = try names(from: inputs[platform, default: ""], for: platform)
-        if platform == .bilibili, names.count > 10 { throw DistributionError.message("B 站最多添加 10 个标签。") }
+        if platform == .bilibili, names.count > 10 {
+            throw DistributionError.message("B 站投稿最多允许 10 个标签，当前有 \(names.count) 个。")
+        }
+        if platform == .youtube { try validateYouTubeHashtagCount(names.count) }
         guard !names.isEmpty else { return platform == .bilibili ? [] : nil }
-        return platform == .douyin ? Array(names.prefix(5)) : names
+        return names
+    }
+
+    static func validateYouTubeHashtagCount(_ count: Int) throws {
+        if count > 60 {
+            throw DistributionError.message("YouTube 当前有 \(count) 个话题。标题和说明合计超过 60 个，平台会忽略全部话题。")
+        }
     }
 
     static func names(from input: String, for platform: VideoDraftPlatform) throws -> [String] {

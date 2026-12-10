@@ -98,6 +98,28 @@ const topicMatching = (() => {
         }).filter(Boolean);
     }
 
+    function limitNotice(root, visible) {
+        const number = "(?:\\d+|[一二三四五六七八九十两]+)";
+        const subject = "(?:话题|話題|标签|標籤)";
+        const phrase = new RegExp(
+            `(?:最多|至多|只能|仅能|不可超过|超出|已超过|不能超过|不得超过|上限为).{0,14}${number}\\s*(?:个|個|条|條)?\\s*${subject}` +
+            `|${subject}.{0,10}(?:数量已达上限|数量达到上限|数量超限|数量过多|最多|达到上限|达到限制|不能超过|不得超过|上限为)` +
+            "|(?:too many)\\s+(?:hash\\s*tags?|topics?|tags?)" +
+            "|(?:only(?: add| include| use)?|up to|maximum(?: of)?|limit of|no more than|can(?:not|'t) (?:add|include|use) more than)\\s+(?:\\d+|five|ten|sixty)\\s+(?:hash\\s*tags?|topics?|tags?)" +
+            "|(?:hash\\s*tags?|topics?|tags?)\\s+(?:count |number )?(?:limit reached|limit exceeded|cannot exceed|cannot be more than|must not exceed)", "i");
+        const advice = /recommend|best practice|建议|建議|推荐|推薦/i;
+        const rejection = /too many|can't|cannot|exceed|limit (?:reached|exceeded)|超出|超过|超過|已达|已達|上限|不能|不可|不得/i;
+        const selectors = '[role="alert"], [role="status"], [aria-live="assertive"], [aria-live="polite"], [class*="toast" i], [class*="snackbar" i]';
+        for (const node of root.querySelectorAll(selectors)) {
+            if (!visible(node) || node.closest('[aria-hidden="true"], [hidden]')) continue;
+            const text = (node.innerText || node.textContent || "").replace(/\s+/g, " ").trim();
+            if (text.length > 180 || advice.test(text) || !phrase.test(text)) continue;
+            if (node.matches('[role="status"], [aria-live="polite"]') && !rejection.test(text)) continue;
+            return text;
+        }
+        return null;
+    }
+
     function linkedOptions(editor) {
         const owner = editor.closest('[role="combobox"], [aria-controls], [aria-owns]') || editor;
         const ids = [owner.getAttribute("aria-controls"), owner.getAttribute("aria-owns")].filter(Boolean).join(" ").split(/\s+/);
@@ -105,5 +127,5 @@ const topicMatching = (() => {
         return lists.flatMap(list => [...(list?.querySelectorAll('[role="option"]') || [])]);
     }
 
-    return {name, searchName, folded, tier, choose, ready, receipt, popularity, candidates, linkedOptions, isCreate, offersCreation, skipped};
+    return {name, searchName, folded, tier, choose, ready, receipt, popularity, candidates, linkedOptions, isCreate, offersCreation, skipped, limitNotice};
 })();

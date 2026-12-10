@@ -83,8 +83,13 @@ struct DistributionView: View {
     }
 
     private func topicIssue(for platform: VideoDraftPlatform) -> String? {
-        do { _ = try PublicationTopics.routed(topicInputs, to: platform); return nil }
-        catch { return error.localizedDescription }
+        do {
+            _ = try PublicationTopics.routed(topicInputs, to: platform)
+            if platform == .youtube, let post = try? post(for: platform) {
+                try PublicationTopics.validateYouTubeHashtagCount(PublicationTopics.hashtagNames(in: post.title + "\n" + post.body).count)
+            }
+            return nil
+        } catch { return error.localizedDescription }
     }
 
     private var destinations: [Destination] {
@@ -385,10 +390,6 @@ struct DistributionView: View {
             }
             if let issue = topicIssue(for: platform) {
                 Text(issue).font(.caption).foregroundStyle(.red)
-            } else if platform == .douyin,
-                      let topics = try? PublicationTopics.names(from: topicInputs[platform, default: ""], for: platform),
-                      topics.count > 5 {
-                Text("抖音只添加前 5 个话题。").font(.caption).foregroundStyle(.secondary)
             }
             if account(platform).wrappedValue != .none, let issue = issue(for: platform) {
                 Text(issue).font(.caption).foregroundStyle(.secondary)

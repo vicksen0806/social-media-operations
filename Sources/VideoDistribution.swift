@@ -250,6 +250,9 @@ struct VideoDraft: Encodable, Sendable {
         let body = platform == .x && !post.title.isEmpty ? post.title + "\n\n" + copyBody
             : PublicationTopics.formattedCaption(copyBody, for: platform)
         guard !body.isEmpty else { throw DistributionError.message("请提供" + platform.name + "正文。") }
+        if platform == .youtube {
+            try PublicationTopics.validateYouTubeHashtagCount(PublicationTopics.hashtagNames(in: post.title + "\n" + body).count)
+        }
         let ratios: [VideoCoverRatio] = platform.isOverseas && covers[.vertical] != nil ? [.vertical] : platform.coverSlots
         let images = try ratios.map { ratio in
             guard let url = covers[ratio], VideoCoverRatio.detect(url) == ratio,

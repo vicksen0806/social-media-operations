@@ -19,6 +19,10 @@
     const visible = node => node.getClientRects().length > 0;
     const normalize = text => (text || "").replace(/[\u200b\ufeff]/g, "").replace(/\s+/g, " ").trim();
     const youtube = draft.platform === "youtube";
+    if (["topics", "bilibili-tags", "caption-topics"].includes(mode)) {
+        const limit = topicMatching.limitNotice(document, visible);
+        if (limit) throw Error("平台提示话题或标签数量受限 · " + limit);
+    }
     const youtubeUploadComplete = youtube && [...document.querySelectorAll('ytcp-uploads-dialog [aria-label="Upload complete"], ytcp-uploads-dialog [aria-label="上传完成"]')].some(visible);
     if (youtube && ["begin", "verify", "verify-passive", "youtube-review-resume", "youtube-publish-screen", "schedule"].includes(mode)) {
         const identity = [...document.querySelectorAll('h1,h2,h3,[role="heading"]')].some(node => visible(node) &&
@@ -1277,7 +1281,7 @@
             }
         }
         warnings.push(...counters);
-        const alert = find('[role="alert"], [aria-live="assertive"]').filter(visible)
+        const alert = topicMatching.limitNotice(document, visible) || find('[role="alert"], [aria-live="assertive"]').filter(visible)
             .map(node => normalize(node.innerText)).find(text => text.length <= 180 && errors.test(text));
         if (alert) warnings.push(alert);
         return [...new Set(warnings)].join(" · ");

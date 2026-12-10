@@ -195,6 +195,8 @@
       await delay(16);
       const checkEditor = () => {
         if (editor !== bodyField() || !onPublishPage()) throw new Error("编辑页已切换，请核对当前笔记。");
+        const limit = matcher?.limitNotice(document, visible);
+        if (limit) throw new Error("小红书话题数量受限 · " + limit);
       };
       checkEditor();
       const priorNames = topicOptions().map(option => option.name);
