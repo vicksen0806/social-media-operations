@@ -72,6 +72,12 @@
     }
     if (mode === "manual-post-ready") return overseas?.manualPost() ? "available" : "wait";
     if (mode === "instagram-review-ready") return overseas?.instagramReviewReady() ? "available" : "wait";
+    if (mode === "tiktok-cover-step") return overseas?.tiktokUploadReady() ? "available" : "wait";
+    if (mode === "youtube-cover-step") {
+        const finished = youtubeUploadComplete && [...document.querySelectorAll(
+            'ytcp-uploads-dialog [aria-label="Finished processing"], ytcp-uploads-dialog [aria-label="处理完成"]')].some(visible);
+        return finished ? "available" : "wait";
+    }
     if (mode === "instagram-cover-step") return ["edit", "编辑"].includes(overseas?.instagramStep()?.heading) ? "available" : "wait";
     if (mode === "facebook-handoff-ready") {
         return draft.platform === "facebook" && saved === "transferring" &&
@@ -1211,7 +1217,8 @@
     }
 
     const verifyPassively = mode === "verify-passive";
-    if ((!verifyPassively && !["verify", "copy-diagnostics", "caption-topics", "caption-topics-readback", "caption-topics-restore"].includes(mode)) || !submitted) return "wait";
+    if ((!verifyPassively && !["verify", "copy-diagnostics", "caption-topics", "caption-topics-readback",
+        "caption-topics-restore", "caption-topics-keyboard-target", "caption-topics-picker-target"].includes(mode)) || !submitted) return "wait";
     const title = spec.title && (draft.platform === "bilibili" && one('input[placeholder="请输入稿件标题"]') || one(spec.title));
     const editor = draft.platform === "facebook"
         ? overseas.facebookComposer(["reel settings"]) && one(spec.body + ', [contenteditable="true"][aria-label*="Reel description" i]')
@@ -1219,17 +1226,24 @@
     const fields = window[stateKey] ||= {token};
     const facebook = draft.platform === "facebook";
     const captionPicker = ["x", "tiktok", "instagram", "youtube", "facebook"].includes(draft.platform);
-    const captionPlan = captionPicker && draft.topics?.length ? captionTopics.plan(draft.body, draft.topics, false) : null;
+    const captionPlan = captionPicker && draft.topics?.length ? captionTopics.plan(draft.body, draft.topics, false, Boolean(overseas)) : null;
     const comparableBody = captionPlan ? captionTopics.compare : normalize;
     if (mode.startsWith("caption-topics")) {
         if (!captionPlan) return "caption-topics-ready";
         if (!editor) return "wait";
         const flow = fields.captionTopicFlow;
         const current = getText(editor);
+        if (mode === "caption-topics-picker-target") {
+            return flow && captionTopics.pickerTarget(editor, flow, current) ? "ready" : "wait";
+        }
+        if (mode === "caption-topics-keyboard-target") {
+            return flow && captionTopics.keyboardTarget(editor, flow, current) ? "ready" : "wait";
+        }
         if (!flow && comparableBody(current) === comparableBody(draft.body)) return "caption-topics-ready";
         if (!flow || (mode === "caption-topics-readback" && !flow.complete)) return "wait";
         if (mode === "caption-topics-restore") return captionTopics.restore(editor, captionPlan, flow, current);
-        return captionTopics.step(editor, captionPlan, flow, current, {platform: draft.platform, visible, enabled});
+        return captionTopics.step(editor, captionPlan, flow, current, {platform: draft.platform, visible, enabled,
+            nativeTyping: ["tiktok", "instagram", "youtube"].includes(draft.platform)});
     }
     const copyDiagnostics = () => {
         const warnings = [];
@@ -1393,6 +1407,14 @@
             editor.focus();
             const doc = editor.ownerDocument;
             if (!doc.hasFocus() || doc.activeElement !== editor) return "needs-edit";
+            if (captionTopics.writeDraftEditor(editor, bodyToWrite)) {
+                fields.bodyAt = Date.now();
+                if (repairTikTokCopy) {
+                    fields.repairedTikTokCopy = true;
+                    delete fields.captionTopicFlow;
+                }
+                return "wait";
+            }
             const nodes = [...editor.querySelectorAll('[data-offset-key] [data-text="true"]')]
                 .map(node => node.firstChild).filter(node => node?.nodeType === 3);
             const first = nodes[0];

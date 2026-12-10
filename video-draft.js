@@ -38,7 +38,7 @@ function run(args) {
         ...topicSkips.map(note => "TOPIC 已跳过 " + note)].join("\n");
 }
 
-function prepare([payloadPath, editorPath, token, profile, opened, stopFile, foregroundPath, presentation]) {
+function prepare([payloadPath, editorPath, token, profile, opened, stopFile, foregroundPath, presentation, topicKeyHelper]) {
     const stopRequested = () => Boolean(stopFile && $.NSFileManager.defaultManager.fileExistsAtPath(stopFile));
     function showStage(label) {
         if (stage === label) return;
@@ -390,6 +390,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
         let overseasCoverTried = false;
         let instagramFocused = false;
         let instagramPreviewFocused = false;
+        let facebookPreviewFocused = false;
         let captionTopicsChecked = false;
         let captionTopicWarning = null;
         const earlyTasks = draft.platform === "x" || overseas ? [] : [
@@ -411,14 +412,33 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                 const needsCoverReview = covers.length > 0 && poll("cover-finish") !== "confirmed";
                 return finishDraft("ready", false, {needsCoverReview}, deadline);
             }
-            if (overseas && !facebook && covers.length && !overseasCoverTried &&
+            const tiktok = draft.platform === "tiktok";
+            if (tiktok && covers.length && !overseasCoverTried && poll("tiktok-cover-step") === "available") {
+                const covered = withForeground(() => {
+                    overseasCoverTried = true;
+                    try { uploadCovers(); } catch (_) { checkStop(); }
+                    return true;
+                }, {temporary: true});
+                if (covered === "foreground-busy") { delay(0.25); continue; }
+            }
+            if (draft.platform === "instagram" && covers.length && !overseasCoverTried &&
                 poll("cover-available") === "available") {
                 withEditor(() => {
                     overseasCoverTried = true;
                     try { uploadCovers(true); } catch (error) { checkStop(); }
                 });
             }
-            let result = poll("verify-passive");
+            let result;
+            try { result = poll("verify-passive"); }
+            catch (error) {
+                checkStop();
+                if (!facebook || facebookPreviewFocused ||
+                    !(Number(error.errorNumber ?? error.number) === -1712 || /timed out/i.test(error.message))) throw error;
+                result = withForeground(() => {
+                    facebookPreviewFocused = true;
+                    return poll("verify-passive");
+                }, {temporary: true});
+            }
             if (result === "instagram-intake-stalled") {
                 if (!instagramFocused) {
                     withForeground(() => {
@@ -468,6 +488,9 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                     } catch (error) {
                         checkStop();
                         captionTopicWarning = error.message;
+                        if (draft.platform === "tiktok" && captionTopicWarning) {
+                            waitFor(() => poll("caption-topics-restore") === "caption-topics-restored", 2500, 0.15);
+                        }
                     }
                     return true;
                 };
@@ -501,6 +524,12 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                                     }, {temporary: true}) === true, 75000);
                                     checkStop();
                                     if (!covered) throw Error("Safari 忙于其他投稿，Facebook 封面未确认。");
+                                } else if (youtube) {
+                                    showStage("等待 YouTube 处理完成后上传封面");
+                                    const ready = waitFor(() => poll("youtube-cover-step") === "available", 360000, 1);
+                                    checkStop();
+                                    if (!ready) throw Error("YouTube 仍在处理成片，自定义封面尚未上传。");
+                                    uploadCovers();
                                 } else {
                                     uploadCovers();
                                 }
@@ -657,13 +686,73 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
         if (!confirmed) throw Error("草稿已带入，请在 Safari 检查「分区」是否为「知识」。");
     }
 
+    function isCurrentCaptionTab() {
+        return safari.frontmost() && win.index() === 1 && win.currentTab().index() === tab.index() &&
+            win.currentTab().url() === tab.url();
+    }
+
+    function runCaptionHelper(args, {capture = false, restoring = false} = {}) {
+        if (!topicKeyHelper) throw Error("找不到 Studio 的原生话题输入组件。");
+        if (!restoring) {
+            checkStop();
+            if (!isCurrentCaptionTab()) throw Error("Safari 投稿标签已切换，已暂停话题输入。");
+        }
+        const helper = $.NSTask.alloc.init;
+        helper.launchPath = topicKeyHelper;
+        helper.arguments = args;
+        const output = capture ? $.NSPipe.pipe : null;
+        if (output) helper.standardOutput = output;
+        helper.launch;
+        helper.waitUntilExit;
+        if (helper.terminationStatus === 3) throw Error("系统尚未允许 Studio 在 Safari 键入话题，请检查设备控制权限。");
+        if (helper.terminationStatus === 6) throw Error("Safari 未确认当前焦点为 TikTok 的话题按钮。");
+        if (helper.terminationStatus === 7) throw Error("Safari 未能切换话题输入法。");
+        if (helper.terminationStatus !== 0) throw Error("Safari 投稿页失去焦点或未接收话题输入。");
+        if (output) return ObjC.unwrap($.NSString.alloc.initWithDataEncoding(
+            output.fileHandleForReading.readDataToEndOfFile, $.NSUTF8StringEncoding)).trim();
+    }
+
+    function typeCaptionQuery({text, afterHashtag}) {
+        const valid = afterHashtag
+            ? draft.platform === "tiktok" && /^[\p{L}\p{M}\p{N}_]{1,100}$/u.test(text)
+            : /^ ?#[\p{L}\p{M}\p{N}_]{1,100}$/u.test(text);
+        if (!valid) throw Error("收到无效的原生话题查询。");
+        const keyboardReady = () => isCurrentCaptionTab() && poll("caption-topics-keyboard-target") === "ready";
+        const readyFromButton = afterHashtag && waitFor(keyboardReady, 600, 0.1);
+        if (afterHashtag && !readyFromButton &&
+            waitFor(() => isCurrentCaptionTab() && poll("caption-topics-picker-target") === "ready", 1300, 0.1)) {
+            runCaptionHelper(["--open-safari-tiktok-topic-picker"]);
+        }
+        if (!readyFromButton && !waitFor(keyboardReady, 3000, 0.1)) {
+            throw Error("Safari 投稿编辑框失去焦点，已暂停话题输入。");
+        }
+        runCaptionHelper(afterHashtag ? ["--type-safari-video-topic", text, "--after-hashtag"] : ["--type-safari-video-topic", text]);
+    }
+
     function addCaptionTopics(readback = false) {
         showStage("核对平台话题");
         const mode = readback ? "caption-topics-readback" : "caption-topics";
-        const result = waitFor(() => {
-            const response = poll(mode);
-            return typeof response === "string" && response.startsWith("caption-topics-") ? response : undefined;
-        }, readback ? 3500 : Math.min(8000 + draft.topics.length * 11000, 180000), 0.25);
+        const native = !readback && ["tiktok", "instagram", "youtube"].includes(draft.platform);
+        let inputSource;
+        let result;
+        try {
+            if (native && waitFor(isCurrentCaptionTab, 2000, 0.1)) {
+                inputSource = runCaptionHelper(["--begin-safari-topic-input"], {capture: true});
+            }
+            result = waitFor(() => {
+                const response = poll(mode);
+                const action = "caption-type ";
+                if (!readback && typeof response === "string" && response.startsWith(action)) {
+                    typeCaptionQuery(JSON.parse(response.slice(action.length)));
+                    return;
+                }
+                return typeof response === "string" && response.startsWith("caption-topics-") ? response : undefined;
+            }, readback ? 3500 : Math.min(8000 + draft.topics.length * 11000, 180000), 0.25);
+        } finally {
+            if (inputSource) {
+                runCaptionHelper(["--end-safari-topic-input", ...inputSource.split("\n")], {restoring: true});
+            }
+        }
         checkStop();
         if (result === "caption-topics-ready") {
             topicSkips = [];
@@ -687,6 +776,9 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
         }
         if (result === "caption-topics-copy-changed") {
             throw Error("平台编辑器改动了配文，请在 Safari 核对正文和话题。");
+        }
+        if (result === "caption-topics-picker-unavailable") {
+            throw Error("TikTok 话题按钮未就绪，请在 Safari 检查话题。");
         }
         throw Error("草稿已带入，请在 Safari 核对尚未确认的话题。");
     }
@@ -846,7 +938,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
             const tiktok = draft.platform === "tiktok";
             showStage(tiktok && !early ? "等待 TikTok 封面可编辑" : "打开封面编辑器");
             const status = waitForCover("cover-begin", ["confirmed", "finish", ...slots],
-                early ? 6000 : tiktok ? 300000 : overseas ? 10000 : 25000,
+                early ? 6000 : tiktok ? 30000 : overseas ? 15000 : 25000,
                 tiktok && !early ? 12000 : 0);
             if (status === "confirmed") return;
             if (status === "finish") break;

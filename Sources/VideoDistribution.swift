@@ -276,18 +276,8 @@ struct VideoDraft: Encodable, Sendable {
                          size: size, mimeType: type?.preferredMIMEType ?? "application/octet-stream",
                          title: post.title, body: body, covers: images,
                          topics: editorTopics)
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = .sortedKeys
-        var hash = SHA256()
-        hash.update(data: try encoder.encode(draft))
-        if editorTopics?.isEmpty == false {
-            hash.update(data: Data("existing-topic-recommendations-lowercase".utf8))
-        }
-        if let beta = Bundle.main.object(forInfoDictionaryKey: "StudioBetaNumber") as? String {
-            hash.update(data: Data(("safari-video-beta-" + beta).utf8))
-        }
-        hash.update(data: Data(String(values.contentModificationDate?.timeIntervalSince1970 ?? 0).utf8))
         if platform == .youtube {
+            draft.youtubeMadeForKids = false
             let lines = copy.components(separatedBy: .newlines)
             if let heading = lines.firstIndex(where: {
                 $0.trimmingCharacters(in: .whitespaces).caseInsensitiveCompare("## YouTube Audience") == .orderedSame
@@ -302,6 +292,17 @@ struct VideoDraft: Encodable, Sendable {
                 }
             }
         }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        var hash = SHA256()
+        hash.update(data: try encoder.encode(draft))
+        if editorTopics?.isEmpty == false {
+            hash.update(data: Data("existing-topic-recommendations-lowercase".utf8))
+        }
+        if let beta = Bundle.main.object(forInfoDictionaryKey: "StudioBetaNumber") as? String {
+            hash.update(data: Data(("safari-video-beta-" + beta).utf8))
+        }
+        hash.update(data: Data(String(values.contentModificationDate?.timeIntervalSince1970 ?? 0).utf8))
         return (draft, hash.finalize().map { String(format: "%02x", $0) }.joined())
     }
 

@@ -259,6 +259,7 @@ extension DistributionJob {
                 task.arguments?.append(stopFile.path)
                 task.arguments?.append(foregroundLock?.path ?? "")
                 task.arguments?.append(showInSafari ? "foreground" : "background")
+                task.arguments?.append(Bundle.main.executableURL?.path ?? "")
                 if FileManager.default.fileExists(atPath: stopFile.path) { throw CancellationError() }
             }
             task.standardInput = FileHandle.nullDevice

@@ -1,5 +1,8 @@
 import ImageIO
 import AppKit
+import ApplicationServices
+import Carbon
+import CoreGraphics
 import SwiftUI
 
 enum StudioPreferences {
@@ -18,6 +21,18 @@ enum StudioPreferences {
 enum StudioEntry {
     @MainActor static func main() async {
         let args = Array(CommandLine.arguments.dropFirst())
+        if args.first == "--type-safari-video-topic" {
+            exit(typeSafariVideoTopic(args.dropFirst().first, afterHashtag: args.dropFirst(2).first == "--after-hashtag"))
+        }
+        if args.first == "--begin-safari-topic-input" {
+            exit(beginSafariTopicInput())
+        }
+        if args.first == "--end-safari-topic-input" {
+            exit(endSafariTopicInput(args.dropFirst().first, asciiID: args.dropFirst(2).first))
+        }
+        if args.first == "--open-safari-tiktok-topic-picker" {
+            exit(openSafariTikTokTopicPicker())
+        }
         if args.first == "--watch-ai-hotspots" {
             await HotspotWire.run()
             return
@@ -53,6 +68,111 @@ enum StudioEntry {
             return
         }
         StudioApp.main()
+    }
+
+    private static func inputSourceID(_ source: TISInputSource?) -> String? {
+        source.flatMap { TISGetInputSourceProperty($0, kTISPropertyInputSourceID) }.map {
+            Unmanaged<CFString>.fromOpaque($0).takeUnretainedValue() as String
+        }
+    }
+
+    @MainActor private static func beginSafariTopicInput() -> Int32 {
+        guard CGPreflightPostEventAccess() else { return 3 }
+        guard NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.Safari" else { return 4 }
+        guard let original = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
+              let originalID = inputSourceID(original),
+              let ascii = TISCopyCurrentASCIICapableKeyboardInputSource()?.takeRetainedValue(),
+              let asciiID = inputSourceID(ascii) else { return 7 }
+        guard originalID != asciiID else { return 0 }
+        guard TISSelectInputSource(ascii) == noErr else { return 7 }
+        Thread.sleep(forTimeInterval: 0.25)
+        guard inputSourceID(TISCopyCurrentKeyboardInputSource()?.takeRetainedValue()) == asciiID else {
+            TISSelectInputSource(original)
+            return 7
+        }
+        print(originalID)
+        print(asciiID)
+        return 0
+    }
+
+    private static func endSafariTopicInput(_ originalID: String?, asciiID: String?) -> Int32 {
+        guard let originalID, let asciiID,
+              inputSourceID(TISCopyCurrentKeyboardInputSource()?.takeRetainedValue()) == asciiID else { return 0 }
+        let properties = [kTISPropertyInputSourceID as String: originalID] as CFDictionary
+        guard let sources = TISCreateInputSourceList(properties, false)?.takeRetainedValue() as? [TISInputSource],
+              let original = sources.first else { return 7 }
+        return TISSelectInputSource(original) == noErr ? 0 : 7
+    }
+
+    @MainActor private static func openSafariTikTokTopicPicker() -> Int32 {
+        guard CGPreflightPostEventAccess(), AXIsProcessTrusted() else { return 3 }
+        guard let safari = NSWorkspace.shared.frontmostApplication,
+              safari.bundleIdentifier == "com.apple.Safari" else { return 4 }
+        let application = AXUIElementCreateApplication(safari.processIdentifier)
+        var element: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(application, kAXFocusedUIElementAttribute as CFString, &element) == .success,
+              let element, CFGetTypeID(element) == AXUIElementGetTypeID() else { return 6 }
+        let button = element as! AXUIElement
+        func attribute(_ name: String) -> CFTypeRef? {
+            var value: CFTypeRef?
+            return AXUIElementCopyAttributeValue(button, name as CFString, &value) == .success ? value : nil
+        }
+        let label = [kAXTitleAttribute, kAXDescriptionAttribute, kAXHelpAttribute].compactMap {
+            attribute($0) as? String
+        }
+        guard attribute(kAXRoleAttribute) as? String == kAXButtonRole,
+              label.contains(where: {
+                  $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                      .range(of: #"^(?:#\s*)?(?:hashtags?|话题)$"#, options: [.regularExpression, .caseInsensitive]) != nil
+              }),
+              let position = attribute(kAXPositionAttribute), CFGetTypeID(position) == AXValueGetTypeID(),
+              let size = attribute(kAXSizeAttribute), CFGetTypeID(size) == AXValueGetTypeID() else { return 6 }
+        var origin = CGPoint.zero
+        var dimensions = CGSize.zero
+        guard AXValueGetValue(position as! AXValue, .cgPoint, &origin),
+              AXValueGetValue(size as! AXValue, .cgSize, &dimensions),
+              dimensions.width > 0, dimensions.height > 0,
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == safari.processIdentifier else { return 6 }
+        let center = CGPoint(x: origin.x + dimensions.width / 2, y: origin.y + dimensions.height / 2)
+        for type in [CGEventType.leftMouseDown, .leftMouseUp] {
+            guard let click = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: center, mouseButton: .left) else { return 5 }
+            click.setIntegerValueField(.mouseEventClickState, value: 1)
+            click.post(tap: .cghidEventTap)
+        }
+        return 0
+    }
+
+    @MainActor private static func typeSafariVideoTopic(_ topic: String?, afterHashtag: Bool) -> Int32 {
+        let pattern = afterHashtag ? #"^[\p{L}\p{M}\p{N}_]{1,100}$"# : #"^ ?#[\p{L}\p{M}\p{N}_]{1,100}$"#
+        guard let topic, topic.range(of: pattern, options: .regularExpression) != nil else { return 2 }
+        guard CGPreflightPostEventAccess() else { return 3 }
+        guard let safari = NSWorkspace.shared.frontmostApplication,
+              safari.bundleIdentifier == "com.apple.Safari" else { return 4 }
+        let keys: [Character: CGKeyCode] = [
+            "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11,
+            "q": 12, "w": 13, "e": 14, "r": 15, "y": 16, "t": 17, "1": 18, "2": 19, "3": 20, "4": 21,
+            "6": 22, "5": 23, "9": 25, "7": 26, "8": 28, "0": 29, "o": 31, "u": 32, "i": 34, "p": 35,
+            "l": 37, "j": 38, "k": 40, "n": 45, "m": 46, " ": 49, "#": 20, "_": 27
+        ]
+        let layout = inputSourceID(TISCopyCurrentKeyboardInputSource()?.takeRetainedValue())
+        let defaultLatinKeys = ["com.apple.keylayout.ABC", "com.apple.keylayout.US"].contains(layout ?? "")
+        for character in topic {
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == safari.processIdentifier else { return 4 }
+            let lower = character.lowercased().first ?? character
+            let scalars = Array(String(character).utf16)
+            for keyDown in [true, false] {
+                guard let event = CGEvent(keyboardEventSource: nil, virtualKey: keys[lower] ?? 0, keyDown: keyDown) else { return 5 }
+                if character == "#" || character == "_" || (lower != character && keys[lower] != nil) {
+                    event.flags = .maskShift
+                }
+                if !defaultLatinKeys || keys[lower] == nil {
+                    event.keyboardSetUnicodeString(stringLength: scalars.count, unicodeString: scalars)
+                }
+                event.postToPid(safari.processIdentifier)
+            }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        return 0
     }
 }
 

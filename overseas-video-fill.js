@@ -186,7 +186,9 @@
             state.advanceAt = Date.now() + 500;
             return false;
         }
-        const toggle = button(dialog, ["select crop", "选择裁切", "选择裁剪"]);
+        const toggle = button(dialog, ["select crop", "选择裁切", "选择裁剪"]) || unique([...new Set(
+            all(dialog, 'svg[aria-label="Select crop"]').map(icon => icon.closest('button,[role="button"]'))
+                .filter(control => control && visible(control) && enabled(control))) ]);
         click(state, toggle);
         return false;
     }
@@ -308,7 +310,8 @@
     function youtubeCoverImages() {
         return all(document, configuration.coverPreview).filter(img =>
             visible(img) && img.complete && img.naturalWidth > 0 &&
-            /^(?:blob:|data:image\/)/i.test(img.currentSrc || img.src));
+            (/^(?:blob:|data:image\/)/i.test(img.currentSrc || img.src) ||
+                img.closest('[aria-label="Uploaded thumbnail"], [aria-label="已上传的缩略图"]')));
     }
     async function coverMatches(file, preview) {
         if (!file || !preview) return false;
@@ -340,8 +343,18 @@
             const ratio = reference.width / reference.height;
             const expected = pixels(reference);
             return previews.some(image => {
-                if (Math.abs(image.width / image.height / ratio - 1) > 0.03) return false;
-                const actual = pixels(image);
+                const imageRatio = image.width / image.height;
+                if (Math.abs(imageRatio / ratio - 1) > 0.03 && platform !== "youtube") return false;
+                let actual;
+                if (platform === "youtube" && imageRatio > ratio * 1.03) {
+                    // The uploaded portrait can be returned centered on a landscape canvas.
+                    const width = image.height * ratio;
+                    context.clearRect(0, 0, 32, 32);
+                    context.drawImage(image, (image.width - width) / 2, 0, width, image.height, 0, 0, 32, 32);
+                    actual = context.getImageData(0, 0, 32, 32).data;
+                } else {
+                    actual = pixels(image);
+                }
                 const error = actual.reduce((total, value, index) => total + Math.abs(value - expected[index]), 0);
                 return error / actual.length < 4;
             });
