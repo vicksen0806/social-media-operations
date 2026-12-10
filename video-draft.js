@@ -739,7 +739,6 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
         };
         let result;
         try {
-            if (!readback && draft.platform === "tiktok") startNativeInput();
             result = waitFor(() => {
                 const response = poll(mode);
                 const action = "caption-type ";

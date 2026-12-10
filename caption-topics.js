@@ -3,7 +3,10 @@ const captionTopics = (() => {
     const compare = text => (text || "").replace(/[\u200b\u2060\ufeff]/g, "")
         .replace(/\s+/g, " ").trim().replace(hashtag, tag => "#" + topicMatching.folded(tag));
     const nativeSelector = 'span[data-lexical-text="true"][spellcheck="false"], a[href*="/hashtag/"]';
-    const nativeNames = editor => [...editor.querySelectorAll(nativeSelector)].map(node => topicMatching.folded(node.textContent));
+    function nativeNames(editor, platform) {
+        const selector = platform === "tiktok" ? '[data-testid="mentionText"]' : nativeSelector;
+        return [...editor.querySelectorAll(selector)].map(node => topicMatching.folded(node.textContent));
+    }
 
     function plan(body, requested, facebook, singleLineTags = false) {
         const tail = /(?:^|\s)((?:#[\p{L}\p{M}\p{N}_]+\s*)+)$/u.exec(body);
@@ -31,11 +34,12 @@ const captionTopics = (() => {
             x: '[data-testid="typeaheadResult"], [data-testid="typeaheadDropdown"] [role="option"]',
             tiktok: '[role="option"], .hashtag-suggestion-item, .mention-list-popover [class*="suggestion-item" i]',
             instagram: '[role="listbox"] [role="option"]',
-            youtube: 'ytcp-social-suggestions :is([role="option"], tp-yt-paper-item, button), ytcp-hashtag-suggestions :is([role="option"], tp-yt-paper-item, button), ytcp-social-suggestion, ytcp-mention-suggestions :is([role="option"], tp-yt-paper-item, button), [aria-label="Suggestions" i] :is([role="option"], tp-yt-paper-item, button), [role="listbox"] [role="option"]',
+            youtube: 'ytcp-hashtag-suggestion, ytcp-social-suggestions :is([role="option"], tp-yt-paper-item, button), ytcp-hashtag-suggestions :is([role="option"], tp-yt-paper-item, button), ytcp-social-suggestion, ytcp-mention-suggestions :is([role="option"], tp-yt-paper-item, button), [aria-label="Suggestions" i] :is([role="option"], tp-yt-paper-item, button), [role="listbox"] [role="option"]',
             facebook: 'ul[role="listbox"] li[role="option"]'
         };
         rows.push(...doc.querySelectorAll(selectors[platform]));
-        const youtubeLabels = platform === "youtube" ? youtubeRenderedOptions(doc, visible) : null;
+        const youtubeLabels = platform === "youtube" && !rows.some(row => row.localName === "ytcp-hashtag-suggestion" && visible(row))
+            ? youtubeRenderedOptions(doc, visible) : null;
         if (youtubeLabels) rows.push(...youtubeLabels.keys());
         if (platform === "instagram" || platform === "youtube") {
             // Both sites can render the suggestion list outside the caption's dialog.
@@ -58,6 +62,7 @@ const captionTopics = (() => {
         };
         const label = row => {
             if (youtubeLabels?.has(row)) return youtubeLabels.get(row);
+            if (row.localName === "ytcp-hashtag-suggestion") return row.querySelector("#display-name")?.textContent;
             const labels = [...row.querySelectorAll('[data-testid="typeaheadResult"], [data-hashtag], span, div, #text, #name')]
                 .map(node => node.textContent.trim()).filter(text => /^[#＃][\p{L}\p{M}\p{N}_\p{Cf}]+$/u.test(text));
             const names = [...new Set(labels)];
@@ -147,8 +152,10 @@ const captionTopics = (() => {
         if (doc.activeElement !== editor) return false;
         if (draftEditor(editor)) return writeDraftEditor(editor, value, replaceTail);
         if ("value" in editor) {
-            if (replaceTail && !editor.value.endsWith(replaceTail)) return false;
-            editor.setSelectionRange(editor.value.length - replaceTail.length, editor.value.length);
+            const end = replaceTail ? editor.value.trimEnd().length : editor.value.length;
+            if (replaceTail && !editor.value.slice(0, end).endsWith(replaceTail)) return false;
+            if (!replaceTail && value.startsWith(" ") && /[^\S\r\n]$/.test(editor.value)) value = value.slice(1);
+            editor.setSelectionRange(end - replaceTail.length, editor.value.length);
             if (doc.execCommand(value ? "insertText" : "delete", false, value)) return true;
             editor.setRangeText(value, editor.selectionStart, editor.selectionEnd, "end");
             editor.dispatchEvent(new doc.defaultView.Event("input", {bubbles: true}));
@@ -275,7 +282,8 @@ const captionTopics = (() => {
     function step(editor, plan, flow, text, {platform, visible, enabled, nativeTyping = false}) {
         const actual = compare(text);
         const facebook = platform === "facebook";
-        const native = facebook ? nativeNames(editor) : [];
+        const needsNativeTag = facebook || (platform === "tiktok" && editor.matches?.(".public-DraftEditor-content"));
+        const native = needsNativeTag ? nativeNames(editor, platform) : [];
         if (platform === "instagram") editor.setAttribute?.("spellcheck", "false");
         flow.expected ??= plan.lead;
         flow.index ??= 0;
@@ -286,8 +294,8 @@ const captionTopics = (() => {
             if (actual !== compare(flow.expected)) return "caption-topics-copy-changed";
             if (editor.ownerDocument.activeElement === editor) editor.blur();
             const missing = [...flow.missing,
-                ...flow.used.filter(tag => facebook && !native.includes(topicMatching.folded(tag)))
-                    .map(tag => topicMatching.skipped(tag, []))];
+                ...flow.used.filter(tag => needsNativeTag && !native.includes(topicMatching.folded(tag)))
+                    .map(tag => "#" + tag + "（平台未保留已选话题）")];
             return missing.length ? "caption-topics-review " + JSON.stringify(missing) : "caption-topics-ready";
         }
         const next = plan.steps[flow.index];
@@ -307,16 +315,8 @@ const captionTopics = (() => {
             const firstAlreadyTyped = flow.index === 0 && actual === compare(plan.initial);
             if (!firstAlreadyTyped) {
                 if (actual !== compare(flow.expected)) return "caption-topics-copy-changed";
-                if (nativeTyping) {
-                    const input = next.prefix + next.query;
-                    const command = prepareKeyboardQuery(editor, flow, text, input, {platform, visible, enabled});
-                    if (command.startsWith("caption-type ")) {
-                        flow.pending = {prefix, original, query: next.query, at: Date.now()};
-                    }
-                    return command;
-                }
                 if (!edit(editor, next.prefix + next.query)) {
-                    if (platform !== "instagram" && platform !== "youtube") return "wait";
+                    if (!nativeTyping && platform !== "instagram") return "wait";
                     const command = prepareKeyboardQuery(editor, flow, text, next.prefix + next.query, {platform, visible, enabled});
                     if (command.startsWith("caption-type ")) flow.pending = {prefix, original, query: next.query, at: Date.now(), nativeRetry: true};
                     return command;
@@ -348,6 +348,15 @@ const captionTopics = (() => {
         };
         const typed = pending.prefix + pending.query;
         const now = Date.now(), elapsed = now - pending.at;
+        if (pending.splitQuery) {
+            if (actual !== compare(pending.prefix + pending.splitQuery.partial)) {
+                return elapsed < 1300 && actual === compare(typed) ? "wait" : "caption-topics-copy-changed";
+            }
+            if (!edit(editor, pending.splitQuery.last)) return "wait";
+            delete pending.splitQuery;
+            pending.at = now;
+            return "wait";
+        }
         if (pending.retryAfterErase) {
             if (actual !== compare(flow.expected)) return elapsed < 2000 ? "wait" : "caption-topics-copy-changed";
             const command = prepareKeyboardQuery(editor, flow, text, next.prefix + pending.query, {platform, visible, enabled});
@@ -360,7 +369,7 @@ const captionTopics = (() => {
         if (pending.selected) {
             const expected = pending.prefix + "#" + pending.selected.name;
             const confirmed = actual === compare(expected) &&
-                (facebook ? native.includes(topicMatching.folded(pending.selected.name)) :
+                (needsNativeTag ? native.includes(topicMatching.folded(pending.selected.name)) :
                     actual !== compare(typed) || !options(editor, platform, visible, enabled).length);
             if (confirmed) {
                 const applied = [...text.matchAll(hashtag)].at(-1)?.[0];
@@ -383,7 +392,7 @@ const captionTopics = (() => {
         const reserved = flow.used.concat(plan.steps.filter(step => step.name !== next.name).map(step => step.name));
         const candidate = topicMatching.choose(next.name, rows, {reserved, joinedSuffix: platform === "youtube"});
         const stable = topicMatching.ready(pending, rows, elapsed, facebook ? 850 : 600);
-        if (candidate && stable && (candidate.tier === 0 || elapsed >= 1400)) {
+        if (candidate && stable && (candidate.tier <= 1 || elapsed >= 1400)) {
             pending.selected = candidate;
             pending.clickedAt = now;
             if (platform === "tiktok") {
@@ -395,8 +404,17 @@ const captionTopics = (() => {
             if (candidate.node.isConnected !== false) candidate.node.click();
             return "wait";
         }
-        const pasteFirst = platform === "instagram" || platform === "youtube";
-        const wait = platform === "x" ? 1750 : platform === "tiktok" || pasteFirst ? 5700 : 3600;
+        const pasteFirst = platform === "instagram";
+        const wait = platform === "x" ? 1750 : platform === "tiktok" || platform === "youtube" || pasteFirst ? 5700 : 3600;
+        if (platform === "youtube" && !pending.splitRetried && !rows.length && elapsed >= 1700) {
+            // Studio can ignore a whole hashtag inserted at once. Give its textbox a separate final character edit.
+            const last = Array.from(pending.query).at(-1);
+            if (!edit(editor, "", last)) return "wait";
+            pending.splitQuery = {partial: pending.query.slice(0, -last.length), last};
+            pending.splitRetried = true;
+            pending.at = now;
+            return "wait";
+        }
         if (pasteFirst && !pending.nativeRetry && !rows.length && elapsed >= 1700) {
             if (!edit(editor, "", pending.query)) return "wait";
             flow.pending = {...pending, at: now, nativeRetry: true, retryAfterErase: true};
@@ -436,9 +454,9 @@ const captionTopics = (() => {
         if (pending && actual === compare(pending.prefix + "#")) {
             const tail = remaining.slice(1).map(step => step.prefix).join("") + plan.tail;
             if (!edit(editor, tail, "#")) return "wait";
-        } else if (pending && actual === compare(pending.prefix + pending.query)) {
+        } else if (pending && actual === compare(pending.prefix + (pending.splitQuery?.partial ?? pending.query))) {
             const tail = remaining.slice(1).map(step => step.prefix).join("") + plan.tail;
-            if (!edit(editor, tail, pending.query)) return "wait";
+            if (!edit(editor, tail, pending.splitQuery?.partial ?? pending.query)) return "wait";
         } else if (!pending && index === 0 && actual === compare(plan.initial)) {
             const tail = remaining.slice(1).map(step => step.prefix).join("") + plan.tail;
             if (!edit(editor, tail, remaining[0].query)) return "wait";

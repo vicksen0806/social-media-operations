@@ -45,13 +45,13 @@ const topicMatching = (() => {
     }
 
     function choose(requested, candidates, {near = true, reserved = [], joinedSuffix = false} = {}) {
-        const maxTier = near ? 2 : 0;
+        const maxTier = near ? 2 : 1;
         const used = new Set(reserved.map(folded));
         const ranked = candidates.filter(item => item.name && !item.create && !used.has(folded(item.name)))
             .map(item => ({...item, tier: tier(requested, item.name, joinedSuffix), count: popularity(item.metrics, item.name)}))
             .filter(item => item.tier <= maxTier);
-        const exact = ranked.filter(item => item.tier === 0);
-        const eligible = exact.length ? exact : ranked;
+        const sameName = ranked.filter(item => item.tier <= 1);
+        const eligible = sameName.length ? sameName : ranked;
         const views = eligible.some(item => item.count?.views);
         const count = item => item.count && item.count.views === views ? item.count.value : -1;
         return eligible.sort((a, b) => count(b) - count(a))[0];
@@ -67,8 +67,8 @@ const topicMatching = (() => {
     }
 
     function receipt(requested, selected, prefix = "#") {
-        return requested === selected.name ? null :
-            (selected.tier === 0 ? "平台显示名称已调整 " : "无完全同名，已用推荐 ") + prefix + requested + " → " + prefix + selected.name +
+        return folded(requested) === folded(selected.name) ? null :
+            "无完全同名，已用推荐 " + prefix + requested + " → " + prefix + selected.name +
             (selected.count ? "（" + selected.count.label + "）" : "");
     }
 
