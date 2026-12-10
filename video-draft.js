@@ -641,16 +641,22 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
         if (draft.schedule) {
             const scheduleTimeout = youtube ? 90000 : 24000;
             let scheduleDeadline;
+            let waitingForForeground;
             scheduled = waitFor(() => {
-                if (scheduleDeadline && Date.now() >= scheduleDeadline) return "SCHEDULE_REVIEW";
                 const state = withEditor(() => {
                     showStage("核对平台定时");
+                    const now = Date.now();
                     if (!scheduleDeadline) {
-                        scheduleDeadline = Date.now() + scheduleTimeout;
+                        scheduleDeadline = now + scheduleTimeout;
                         poll("schedule-reset");
+                    } else if (waitingForForeground) {
+                        scheduleDeadline += now - waitingForForeground;
                     }
+                    waitingForForeground = undefined;
+                    if (now >= scheduleDeadline) return "SCHEDULE_REVIEW";
                     return poll("schedule");
                 });
+                if (state === "foreground-busy") waitingForForeground ??= Date.now();
                 return typeof state === "string" && state.startsWith("SCHEDULE_") ? state : undefined;
             }, Math.max(scheduleTimeout, deadline - Date.now()), 0.35);
             checkStop();
