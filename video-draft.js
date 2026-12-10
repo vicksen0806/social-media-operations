@@ -363,6 +363,24 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                     checkStop();
                     if (!handoff) throw Error("Safari 暂时无法切到 Facebook 上传控件，请重试该平台。");
                     submitted = handoff.receipt;
+                } else if (draft.platform === "bilibili") {
+                    // The visible uploader can ignore a drop while its Safari tab is in the background.
+                    const handoff = waitFor(() => {
+                        const result = withForeground(() => {
+                            if (!waitFor(() => poll("bilibili-upload-focus") === "available", 3500)) {
+                                throw Error("B 站投稿页未能取得焦点，请核对 Safari 后重试。");
+                            }
+                            const receipt = handOff();
+                            if (receipt === "submitted") {
+                                waitFor(() => poll("bilibili-upload-started") === "available", 8000);
+                            }
+                            return {receipt};
+                        }, {temporary: true});
+                        return result === "foreground-busy" ? undefined : result;
+                    }, 75000);
+                    checkStop();
+                    if (!handoff) throw Error("Safari 暂时无法切到 B 站上传控件，请重试该平台。");
+                    submitted = handoff.receipt;
                 } else {
                     submitted = handOff();
                 }

@@ -120,7 +120,7 @@
             media: 'video, [class*="video-preview"], [class*="video-player"]'
         },
         bilibili: {
-            upload: 'input[name="buploader"]',
+            upload: '.bcc-upload-wrapper input[type="file"], input[name="buploader"]',
             title: 'input[placeholder*="标题"], .title-input input',
             body: 'textarea[placeholder*="简介"], [contenteditable="true"][data-placeholder*="简介"], .desc [contenteditable="true"], .ql-editor[contenteditable="true"]',
             media: 'video, [class*="file-item"], [class*="upload-item"], [class*="video-preview"]'
@@ -153,6 +153,13 @@
         });
         const explicit = inputs.filter(input => input.matches(spec.upload || 'input[type="file"]') &&
             /video|\.(?:mp4|mov|m4v|webm|avi|mkv|flv)/i.test(input.accept));
+        if (draft.platform === "bilibili") {
+            const uploaderInputs = explicit.filter(input => {
+                const wrapper = input.closest(".bcc-upload-wrapper");
+                return wrapper && visible(wrapper);
+            });
+            if (uploaderInputs.length) return uploaderInputs.length === 1 ? uploaderInputs[0] : null;
+        }
         if (draft.platform === "facebook" && explicit.length > 1) {
             const reelInputs = explicit.filter(input => input.parentElement?.parentElement?.querySelector(
                 '[role="button"][aria-label="Upload video for Reel"], button[aria-label="Upload video for Reel"]'));
@@ -230,6 +237,7 @@
         }
         const pending = fields.bilibiliTag;
         if (pending?.selection && names.includes(pending.selection.name)) {
+            if (input?.value === pending.query) setBilibiliInput(input, "");
             choices[pending.name] = {name: pending.selection.name, note: topicMatching.receipt(pending.name, pending.selection, "", pending.query)};
             delete fields.bilibiliTag;
             return "wait";
@@ -309,7 +317,17 @@
             delete fields.bilibiliTag;
             return "wait";
         }
-        if (input.value !== pending.query || doc.activeElement !== input) return "bilibili-tags-review " + JSON.stringify(missing);
+        if (input.value !== pending.query || doc.activeElement !== input) {
+            // A cover dialog or scheduling control can take focus while the video uploads.
+            if ((input.value && input.value !== pending.query) || pending.restored) {
+                return "bilibili-tags-review " + JSON.stringify(missing);
+            }
+            input.focus();
+            if (doc.activeElement !== input) return "wait";
+            if (!input.value) setBilibiliInput(input, pending.query);
+            fields.bilibiliTag = {name, query: pending.query, at: Date.now(), create: pending.create, restored: true};
+            return "wait";
+        }
         const rows = [...new Set([...topicMatching.linkedOptions(input),
             ...box.querySelectorAll('.tag-suggestion [role="option"], .tag-suggestion-item, .tag-dropdown [role="option"], .recommend-tag-item')])];
         const candidates = rows.filter(row => visible(row) && enabled(row)).map(node => ({
@@ -317,6 +335,17 @@
                 node.getAttribute("data-tag-name") || (node.innerText || "").split(/\r?\n/)[0]),
             metrics: node.innerText, create: topicMatching.isCreate(node.innerText)
         }));
+        // Bilibili also shows recommendations based on the draft without search metrics.
+        // Include the visible recommendation when it matches the current search.
+        for (const group of find(".tag-wrp").filter(visible)) {
+            if (normalize(group.querySelector(".tag-label")?.textContent) !== "推荐标签：") continue;
+            for (const node of [...group.querySelectorAll(".tag-list .hot-tag-item")].filter(item => visible(item) && enabled(item))) {
+                const label = topicMatching.name(node.querySelector("span")?.textContent);
+                if (label && topicMatching.folded(label) === topicMatching.folded(pending.query)) {
+                    candidates.push({node, name: label, metrics: node.innerText, create: false});
+                }
+            }
+        }
         const selected = topicMatching.choose(name, candidates, {domestic: true, reserved: names.concat(expected.filter(tag => tag !== name))});
         const stable = topicMatching.ready(pending, candidates, elapsed);
         if (selected && stable && (selected.tier === 0 || elapsed >= 1350)) {
@@ -439,7 +468,7 @@
         const flow = fields.topicFlow ||= {index: 0, missing: []};
         const bodyMatches = editorTextWithoutTopics(editor, flow.query) === normalize(draft.body) ||
             (flow.phase === "search" && editorTextWithoutTopics(editor, "#") === normalize(draft.body));
-        if (!bodyMatches) {
+        if (!bodyMatches && flow.phase !== "douyin-trim") {
             throw Error("正文已有变化，请在 Safari 核对后再加话题。");
         }
         const focus = (attempt = 0) => {
@@ -526,6 +555,44 @@
         const preferredQuery = "#" + topicMatching.searchName(name);
         const fullQuery = flow.retryQuery || preferredQuery;
         const expectedBody = normalize(draft.body);
+        if (flow.phase === "douyin-trim") {
+            const text = editorTextWithoutTopics(editor, null);
+            const suffix = text.slice(expectedBody.length).trim();
+            const trim = flow.trim;
+            if (!text.startsWith(expectedBody) || !trim.original.startsWith(suffix)) {
+                throw Error("正文已有变化，请在 Safari 核对后再加话题。");
+            }
+            if (suffix === trim.target) {
+                delete flow.trim;
+                delete flow.search;
+                flow.at = Date.now();
+                if (suffix) {
+                    flow.query = suffix;
+                    flow.retryQuery = suffix;
+                    flow.phase = "search";
+                } else if (trim.retry) {
+                    flow.query = null;
+                    flow.retryQuery = trim.retry;
+                    flow.phase = null;
+                } else {
+                    flow.missing.push({name, message: trim.skip});
+                    advance();
+                }
+                return "topics-working";
+            }
+            if (trim.last === suffix) {
+                if (Date.now() - flow.at > 2000) throw Error("抖音未移除临时话题搜索词 " + suffix);
+                return "topics-working";
+            }
+            const lastCharacter = Array.from(suffix).at(-1);
+            if (!lastCharacter || !eraseTopicText(editor, lastCharacter)) {
+                throw Error("抖音未移除临时话题搜索词 " + suffix);
+            }
+            flow.query = suffix.slice(0, -lastCharacter.length);
+            trim.last = suffix;
+            flow.at = Date.now();
+            return "topics-working";
+        }
         if (isDouyin && ["hash", "search", "selected"].includes(flow.phase) &&
             editorTextWithoutTopics(editor, null) === expectedBody && Date.now() - flow.at > 5000) {
             // A previous search was cleared without linking the topic.
@@ -669,13 +736,21 @@
             flow.at = Date.now();
             selected.node.click();
         } else if (fallbackReady && flow.createSeen && !selected || elapsed >= searchTimeout) {
-            if (!eraseTopicText(editor, flow.query)) throw Error("请在 Safari 核对尚未关联的话题 " + flow.query);
             const nextQuery = !selected && topicMatching.nextDomesticQuery(name, flow.query);
-            if (nextQuery || (!isDouyin && !flow.retryQuery && !selected)) {
+            if (isDouyin) {
+                const retry = nextQuery ? "#" + nextQuery : "";
+                const target = retry && flow.query.startsWith(retry) ? retry : "";
+                flow.trim = {original: flow.query, target, retry,
+                    skip: topicMatching.skipped(name, flow.createSeen ? [{create:true}] : candidates)};
+                flow.phase = "douyin-trim";
+                return "topics-working";
+            }
+            if (!eraseTopicText(editor, flow.query)) throw Error("请在 Safari 核对尚未关联的话题 " + flow.query);
+            if (nextQuery || (!flow.retryQuery && !selected)) {
                 flow.retryQuery = nextQuery ? "#" + nextQuery : query;
                 delete flow.search;
                 flow.query = null;
-                flow.phase = isDouyin ? null : "xhs-retry";
+                flow.phase = "xhs-retry";
                 flow.at = Date.now();
             } else {
                 flow.missing.push({name, message: topicMatching.skipped(name, flow.createSeen ? [{create:true}] : candidates)});
@@ -1144,6 +1219,18 @@
         return "wait";
     }
 
+    if (mode === "bilibili-upload-focus") {
+        return draft.platform === "bilibili" && document.visibilityState === "visible" && document.hasFocus()
+            ? "available" : "wait";
+    }
+    if (mode === "bilibili-upload-started") {
+        const stem = draft.fileName.replace(/\.[^.]+$/, "");
+        const accepted = draft.platform === "bilibili" && submitted && find(".file-item").some(item =>
+            visible(item) && (item.innerText || "").split(/\r?\n/).some(line =>
+                [draft.fileName, stem].includes(line.trim())));
+        return accepted ? "available" : "wait";
+    }
+
     if (mode === "begin") {
         if (saved === "ready") return "submitted";
         if (saved === "submitted") {
@@ -1193,14 +1280,16 @@
         }
         const data = new DataTransfer();
         data.items.add(new File(state.chunks, draft.fileName, {type: draft.mimeType}));
-        if (draft.platform === "bilibili") {
-            // Some upload layouts only expose the file input. Prefer its own drop zone when present.
+        if (draft.platform === "bilibili" && !state.input.closest(".bcc-upload-wrapper")) {
+            // The older uploader exposes its drop zone separately.
             const dropArea = biliDropArea(state.input);
             if (dropArea) {
                 store("submitted");
                 window[stateKey] = {token, submittedAt: Date.now()};
                 const DropEvent = dropArea.ownerDocument.defaultView.DragEvent;
-                dropArea.dispatchEvent(new DropEvent("drop", {bubbles: true, cancelable: true, dataTransfer: data}));
+                for (const type of ["dragenter", "dragover", "drop"]) {
+                    dropArea.dispatchEvent(new DropEvent(type, {bubbles: true, cancelable: true, dataTransfer: data}));
+                }
                 return "submitted";
             }
         }

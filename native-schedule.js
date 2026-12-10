@@ -446,7 +446,9 @@
                     const committed = readTime(current[2]).split(":").map(Number);
                     const clicks = state.xhsTimeClicks ||= [];
                     const readOption = node => {
-                        const match = normalize(node.innerText).match(/^(\d{1,2})\s*(?:时|分)?$/);
+                        // Active rows render the number and unit in separate spans.
+                        const value = node.querySelector(".d-text-monospace")?.textContent ?? node.textContent;
+                        const match = value.trim().match(/^(\d{1,2})(?:\s*[时分])?$/);
                         return match ? Number(match[1]) : undefined;
                     };
                     // The picker can keep the input's old hour and minute until both values are committed on close.
