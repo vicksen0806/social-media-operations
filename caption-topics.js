@@ -31,17 +31,23 @@ const captionTopics = (() => {
             x: '[data-testid="typeaheadResult"], [data-testid="typeaheadDropdown"] [role="option"]',
             tiktok: '[role="option"], .hashtag-suggestion-item, .mention-list-popover [class*="suggestion-item" i]',
             instagram: '[role="listbox"] [role="option"]',
-            youtube: 'ytcp-social-suggestions :is([role="option"], tp-yt-paper-item, button), ytcp-hashtag-suggestions :is([role="option"], tp-yt-paper-item, button), ytcp-social-suggestion, [role="listbox"][aria-label="Suggestions" i] [role="option"]',
+            youtube: 'ytcp-social-suggestions :is([role="option"], tp-yt-paper-item, button), ytcp-hashtag-suggestions :is([role="option"], tp-yt-paper-item, button), ytcp-social-suggestion, ytcp-mention-suggestions :is([role="option"], tp-yt-paper-item, button), [aria-label="Suggestions" i] :is([role="option"], tp-yt-paper-item, button), [role="listbox"] [role="option"]',
             facebook: 'ul[role="listbox"] li[role="option"]'
         };
-        const root = platform === "instagram" ? dialog : doc;
-        if (root) rows.push(...root.querySelectorAll(selectors[platform]));
-        if (platform === "instagram" && dialog) {
-            // Instagram's current web picker also exposes standalone buttons with post counts.
-            rows.push(...[...dialog.querySelectorAll('button,[role="button"]')].filter(row => {
+        rows.push(...doc.querySelectorAll(selectors[platform]));
+        const youtubeLabels = platform === "youtube" ? youtubeRenderedOptions(doc, visible) : null;
+        if (youtubeLabels) rows.push(...youtubeLabels.keys());
+        if (platform === "instagram" || platform === "youtube") {
+            // Both sites can render the suggestion list outside the caption's dialog.
+            const metric = platform === "instagram" ? /posts?|篇帖子|則貼文/i : /videos?|channels?|视频|頻道/i;
+            const hasCount = value => /\d[\d,.]*\s*[KMB万萬亿億]?\s*\S+/i.test(value) && metric.test(value);
+            const scope = dialog || doc;
+            const standalone = 'button,[role="button"],[role="option"],tp-yt-paper-item,ytcp-social-suggestion';
+            rows.push(...[...scope.querySelectorAll(standalone), ...doc.querySelectorAll(
+                '[aria-label="Suggestions" i] ' + standalone.split(",").join(',[aria-label="Suggestions" i] ')
+            )].filter(row => {
                 const text = (row.innerText || row.textContent || "").trim();
-                return /^[#＃][\p{L}\p{M}\p{N}_\p{Cf}]+\s/iu.test(text) &&
-                    /\d[\d,.]*\s*(?:posts?|篇帖子|則貼文)\b/iu.test(text);
+                return /^(?:[#＃])[\p{L}\p{M}\p{N}_]/u.test(text) && hasCount(text);
             }));
         }
         const control = row => {
@@ -51,16 +57,47 @@ const captionTopics = (() => {
             return found.length === 1 ? found[0] : null;
         };
         const label = row => {
-            if (platform === "tiktok") {
-                const accessible = row.getAttribute("aria-label")?.trim();
-                if (/^#[\p{L}\p{M}\p{N}_]/u.test(accessible || "")) return accessible;
-            }
-            const labels = [...row.querySelectorAll('[data-testid="typeaheadResult"], [data-hashtag], span, div')]
+            if (youtubeLabels?.has(row)) return youtubeLabels.get(row);
+            const labels = [...row.querySelectorAll('[data-testid="typeaheadResult"], [data-hashtag], span, div, #text, #name')]
                 .map(node => node.textContent.trim()).filter(text => /^[#＃][\p{L}\p{M}\p{N}_\p{Cf}]+$/u.test(text));
             const names = [...new Set(labels)];
-            return names.length === 1 ? names[0] : null;
+            if (names.length === 1) return names[0];
+            const accessible = row.getAttribute?.("aria-label")?.trim();
+            if (/^#[\p{L}\p{M}\p{N}_]/u.test(accessible || "")) return accessible;
+            if (platform === "youtube") {
+                const text = (row.innerText || row.textContent || "").trim();
+                return text.match(/^(#[\p{L}\p{M}\p{N}_]+?)(?=\d[\d,.]*\s*[KMB]?\s+(?:videos?|channels?)\b)/iu)?.[1];
+            }
+            return null;
         };
         return topicMatching.candidates([...new Set(rows)], {visible, enabled, control, label});
+    }
+
+    function youtubeRenderedOptions(doc, visible) {
+        const roots = [doc];
+        const found = new Map();
+        const tag = /^#[\p{L}\p{M}\p{N}_]+$/u;
+        const count = /\d[\d,.]*\s*[KMB]?\s*(?:videos?|channels?|视频|頻道)/iu;
+        const selector = '[role="option"], [aria-selected], [tabindex], ytcp-social-suggestion, tp-yt-paper-item';
+        for (const root of roots) {
+            for (const element of root.querySelectorAll('*')) {
+                if (element.shadowRoot) roots.push(element.shadowRoot);
+            }
+            const text = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+            while (text.nextNode()) {
+                const value = text.currentNode.nodeValue.trim();
+                if (!tag.test(value)) continue;
+                for (let row = text.currentNode.parentElement, depth = 0; row && depth < 5; row = row.parentElement, depth++) {
+                    const label = (row.innerText || row.textContent || "").trim();
+                    if (!label.startsWith(value) || label.length > 160 || label.indexOf("#", 1) !== -1) break;
+                    if (!count.test(label) || !visible(row)) continue;
+                    const control = row.closest(selector);
+                    found.set(control && visible(control) ? control : row, value);
+                    break;
+                }
+            }
+        }
+        return found;
     }
 
     function draftEditor(editor) {
@@ -254,6 +291,11 @@ const captionTopics = (() => {
             return missing.length ? "caption-topics-review " + JSON.stringify(missing) : "caption-topics-ready";
         }
         const next = plan.steps[flow.index];
+        if (!flow.pending && platform === "instagram" && next && flow.used.length >= 5) {
+            flow.missing.push(...plan.steps.slice(flow.index).map(item => "#" + item.name + "（Instagram 每条 Reel 最多 5 个话题）"));
+            flow.index = plan.steps.length;
+            return "wait";
+        }
         if (!next) {
             const complete = flow.expected + plan.tail;
             if (actual !== compare(complete)) {
@@ -278,7 +320,12 @@ const captionTopics = (() => {
                     }
                     return command;
                 }
-                if (!edit(editor, next.prefix + next.query)) return "wait";
+                if (!edit(editor, next.prefix + next.query)) {
+                    if (platform !== "instagram" && platform !== "youtube") return "wait";
+                    const command = prepareKeyboardQuery(editor, flow, text, next.prefix + next.query, {platform, visible, enabled});
+                    if (command.startsWith("caption-type ")) flow.pending = {prefix, original, query: next.query, at: Date.now(), nativeRetry: true};
+                    return command;
+                }
             }
             flow.pending = {prefix, original, query: next.query, at: Date.now()};
             return "wait";
@@ -298,12 +345,23 @@ const captionTopics = (() => {
             if (!edit(editor, "", pending.query)) return "wait";
             flow.missing.push(pending.selected
                 ? "#" + next.name + "（看到候选，平台未确认选择）"
-                : topicMatching.skipped(next.name, pending.create ? [{create:true}] : []));
+                : !pending.sawOptions && (platform === "instagram" || platform === "youtube")
+                    ? "#" + next.name + "（平台未返回可读的话题候选）"
+                    : topicMatching.skipped(next.name, pending.create ? [{create:true}] : []));
             finish(pending.prefix, null);
             return "wait";
         };
         const typed = pending.prefix + pending.query;
         const now = Date.now(), elapsed = now - pending.at;
+        if (pending.retryAfterErase) {
+            if (actual !== compare(flow.expected)) return elapsed < 2000 ? "wait" : "caption-topics-copy-changed";
+            const command = prepareKeyboardQuery(editor, flow, text, next.prefix + pending.query, {platform, visible, enabled});
+            if (command.startsWith("caption-type ")) {
+                delete pending.retryAfterErase;
+                pending.at = now;
+            }
+            return command;
+        }
         if (pending.selected) {
             const expected = pending.prefix + "#" + pending.selected.name;
             const confirmed = actual === compare(expected) &&
@@ -325,9 +383,10 @@ const captionTopics = (() => {
                 ? "wait" : "caption-topics-copy-changed";
         }
         const rows = options(editor, platform, visible, enabled);
+        pending.sawOptions ||= rows.length > 0;
         pending.create ||= topicMatching.offersCreation(next.name, rows);
         const reserved = flow.used.concat(plan.steps.filter(step => step.name !== next.name).map(step => step.name));
-        const candidate = topicMatching.choose(next.name, rows, {reserved});
+        const candidate = topicMatching.choose(next.name, rows, {reserved, joinedSuffix: platform === "youtube"});
         const stable = topicMatching.ready(pending, rows, elapsed, facebook ? 850 : 600);
         if (candidate && stable && (candidate.tier === 0 || elapsed >= 1400)) {
             pending.selected = candidate;
@@ -341,7 +400,13 @@ const captionTopics = (() => {
             if (candidate.node.isConnected !== false) candidate.node.click();
             return "wait";
         }
-        const wait = platform === "x" ? 1750 : platform === "tiktok" ? 5700 : 3600;
+        const pasteFirst = platform === "instagram" || platform === "youtube";
+        const wait = platform === "x" ? 1750 : platform === "tiktok" || pasteFirst ? 5700 : 3600;
+        if (pasteFirst && !pending.nativeRetry && !rows.length && elapsed >= 1700) {
+            if (!edit(editor, "", pending.query)) return "wait";
+            flow.pending = {...pending, at: now, nativeRetry: true, retryAfterErase: true};
+            return "wait";
+        }
         const lookupEnded = pending.create && stable && elapsed >= 1750 || elapsed >= wait;
         if (!lookupEnded) return "wait";
         if (!candidate && !pending.originalRetried && next.query !== next.tag &&

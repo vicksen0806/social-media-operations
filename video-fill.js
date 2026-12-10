@@ -1218,7 +1218,7 @@
 
     const verifyPassively = mode === "verify-passive";
     if ((!verifyPassively && !["verify", "copy-diagnostics", "caption-topics", "caption-topics-readback",
-        "caption-topics-restore", "caption-topics-keyboard-target", "caption-topics-picker-target"].includes(mode)) || !submitted) return "wait";
+        "caption-topics-restore", "caption-topics-keyboard-target", "caption-topics-picker-target", "caption-topics-retry"].includes(mode)) || !submitted) return "wait";
     const title = spec.title && (draft.platform === "bilibili" && one('input[placeholder="请输入稿件标题"]') || one(spec.title));
     const editor = draft.platform === "facebook"
         ? overseas.facebookComposer(["reel settings"]) && one(spec.body + ', [contenteditable="true"][aria-label*="Reel description" i]')
@@ -1233,6 +1233,13 @@
         if (!editor) return "wait";
         const flow = fields.captionTopicFlow;
         const current = getText(editor);
+        if (mode === "caption-topics-retry") {
+            if (!youtube || saved !== "ready" || !flow?.complete || flow.used?.length || !flow.missing?.length ||
+                comparableBody(current) !== comparableBody(captionPlan.lead)) return "wait";
+            delete fields.captionTopicFlow;
+            store("submitted");
+            return "retry";
+        }
         if (mode === "caption-topics-picker-target") {
             return flow && captionTopics.pickerTarget(editor, flow, current) ? "ready" : "wait";
         }
@@ -1243,7 +1250,7 @@
         if (!flow || (mode === "caption-topics-readback" && !flow.complete)) return "wait";
         if (mode === "caption-topics-restore") return captionTopics.restore(editor, captionPlan, flow, current);
         return captionTopics.step(editor, captionPlan, flow, current, {platform: draft.platform, visible, enabled,
-            nativeTyping: ["tiktok", "instagram", "youtube"].includes(draft.platform)});
+            nativeTyping: draft.platform === "tiktok"});
     }
     const copyDiagnostics = () => {
         const warnings = [];

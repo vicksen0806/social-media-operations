@@ -18,14 +18,15 @@ const topicMatching = (() => {
             short.slice(index + 2) === long.slice(index + 2);
     }
 
-    function tier(requested, actual) {
+    function tier(requested, actual, joinedSuffix = false) {
         if (name(requested) === name(actual)) return 0;
         const left = folded(requested), right = folded(actual);
         if (!left || !right) return Infinity;
         if (left === right) return 1;
         const latin = /^[a-z][a-z0-9_]*$/.test(left);
         const expansion = right.startsWith(left) && (latin
-            ? left.length >= 4 && /^(?:[_ -][\p{L}\p{N}_]|\p{Script=Han})/u.test(right.slice(left.length))
+            ? (left.length >= 4 && /^(?:[_ -][\p{L}\p{N}_]|\p{Script=Han})/u.test(right.slice(left.length))) ||
+                (joinedSuffix && left.length >= 9 && /^[a-z]{2,6}$/.test(right.slice(left.length)))
             : Array.from(left).length >= 3 && Array.from(right).length - Array.from(left).length <= 6);
         return oneEnglishEdit(left, right) || expansion ? 2 : Infinity;
     }
@@ -43,11 +44,11 @@ const topicMatching = (() => {
         return {value, views, label: match[0].trim().replace(/^[^\d]+/, "")};
     }
 
-    function choose(requested, candidates, {near = true, reserved = []} = {}) {
+    function choose(requested, candidates, {near = true, reserved = [], joinedSuffix = false} = {}) {
         const maxTier = near ? 2 : 0;
         const used = new Set(reserved.map(folded));
         const ranked = candidates.filter(item => item.name && !item.create && !used.has(folded(item.name)))
-            .map(item => ({...item, tier: tier(requested, item.name), count: popularity(item.metrics, item.name)}))
+            .map(item => ({...item, tier: tier(requested, item.name, joinedSuffix), count: popularity(item.metrics, item.name)}))
             .filter(item => item.tier <= maxTier);
         const exact = ranked.filter(item => item.tier === 0);
         const eligible = exact.length ? exact : ranked;

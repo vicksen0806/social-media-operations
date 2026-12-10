@@ -385,6 +385,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
             throw Error("找不到视频上传控件，请检查 " + profile + " 的登录状态和投稿页。");
         }
 
+        if (youtube && !canClose && draft.topics?.length) poll("caption-topics-retry");
         showStage("核对上传和配文");
         const deadline = Date.now() + 900000;
         let overseasCoverTried = false;
@@ -480,7 +481,8 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                         return value !== "wait" && value !== "needs-edit" ? value : undefined;
                     }, 2500, 0.2), {temporary: true}) : withEditor(fillCopy);
             }
-            if (result === "caption-topics-editable") {
+            if (result === "caption-topics-editable" ||
+                (result === "ready" && captionPicker && draft.topics?.length && !captionTopicsChecked && !captionTopicWarning)) {
                 const applyTopics = () => {
                     try {
                         addCaptionTopics();
@@ -504,13 +506,6 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                 canClose = false;
                 const finished = withEditor(() => {
                     let topicWarning = captionTopicWarning;
-                    if (captionPicker && draft.topics?.length && result === "ready" && !captionTopicsChecked && !topicWarning) {
-                        try { addCaptionTopics(); }
-                        catch (error) {
-                            checkStop();
-                            topicWarning = error.message;
-                        }
-                    }
                     let needsCoverReview = false;
                     if (covers.length) {
                         if (overseas) {
@@ -525,11 +520,13 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                                     checkStop();
                                     if (!covered) throw Error("Safari 忙于其他投稿，Facebook 封面未确认。");
                                 } else if (youtube) {
-                                    showStage("等待 YouTube 处理完成后上传封面");
-                                    const ready = waitFor(() => poll("youtube-cover-step") === "available", 360000, 1);
-                                    checkStop();
-                                    if (!ready) throw Error("YouTube 仍在处理成片，自定义封面尚未上传。");
-                                    uploadCovers();
+                                    if (poll("cover-finish") !== "confirmed") {
+                                        showStage("等待 YouTube 处理完成后上传封面");
+                                        const ready = waitFor(() => poll("youtube-cover-step") === "available", 360000, 1);
+                                        checkStop();
+                                        if (!ready) throw Error("YouTube 仍在处理成片，自定义封面尚未上传。");
+                                        uploadCovers();
+                                    }
                                 } else {
                                     uploadCovers();
                                 }
@@ -732,17 +729,22 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
     function addCaptionTopics(readback = false) {
         showStage("核对平台话题");
         const mode = readback ? "caption-topics-readback" : "caption-topics";
-        const native = !readback && ["tiktok", "instagram", "youtube"].includes(draft.platform);
         let inputSource;
+        let inputStarted = false;
+        const startNativeInput = () => {
+            if (inputStarted) return;
+            if (!waitFor(isCurrentCaptionTab, 2000, 0.1)) throw Error("Safari 投稿标签尚未获得焦点。");
+            inputSource = runCaptionHelper(["--begin-safari-topic-input"], {capture: true});
+            inputStarted = true;
+        };
         let result;
         try {
-            if (native && waitFor(isCurrentCaptionTab, 2000, 0.1)) {
-                inputSource = runCaptionHelper(["--begin-safari-topic-input"], {capture: true});
-            }
+            if (!readback && draft.platform === "tiktok") startNativeInput();
             result = waitFor(() => {
                 const response = poll(mode);
                 const action = "caption-type ";
                 if (!readback && typeof response === "string" && response.startsWith(action)) {
+                    startNativeInput();
                     typeCaptionQuery(JSON.parse(response.slice(action.length)));
                     return;
                 }
