@@ -39,7 +39,6 @@
         const fields = window[stateKey];
         return JSON.stringify([
             ...Object.values(fields?.topicChoices || {}).map(choice => choice.note),
-            ...Object.values(fields?.bilibiliTopicChoices || {}).map(choice => choice.note),
             ...(fields?.captionTopicFlow?.notes || [])
         ].filter(Boolean));
     }
@@ -219,32 +218,26 @@
                 normalize(category?.textContent) === "知识" ? "available" : "wait";
         }
         const fields = window[stateKey] ||= {token};
-        const requested = draft.topics || [];
-        const choices = fields.bilibiliTopicChoices ||= Object.create(null);
-        const skipped = fields.bilibiliTopicSkips ||= Object.create(null);
-        const expected = requested.filter(name => !skipped[name]).map(name => choices[name]?.name ?? name);
-        const resolved = () => Object.keys(skipped).length
-            ? "bilibili-tags-skipped " + JSON.stringify(Object.values(skipped)) : "bilibili-tags-ready";
+        const expected = draft.topics || [];
         const chips = [...box.querySelectorAll("svg.close")].map(icon => ({icon, name: normalize(icon.parentElement.textContent)}));
         const names = chips.map(chip => chip.name);
         const snapshot = JSON.stringify(names);
         const matchesRequested = names.length === expected.length && expected.every(tag => names.includes(tag)) && !normalize(input?.value);
-        if (mode === "bilibili-tags-receipt") return matchesRequested ? resolved() : "bilibili-tags-mismatch " + snapshot;
+        if (mode === "bilibili-tags-receipt") return matchesRequested ? "bilibili-tags-ready" : "bilibili-tags-mismatch " + snapshot;
         if (mode === "bilibili-tag-target") {
             const probe = fields.bilibiliPointer;
             return probe?.snapshot === snapshot && probe.icon.isConnected && probe.matched &&
                 probe.icon.contains(probe.icon.ownerDocument.elementFromPoint(probe.x, probe.y)) ? "bilibili-target-verified" : "wait";
         }
         const pending = fields.bilibiliTag;
-        if (pending?.selection && names.includes(pending.selection.name)) {
-            if (input?.value === pending.query) setBilibiliInput(input, "");
-            choices[pending.name] = {name: pending.selection.name, note: topicMatching.receipt(pending.name, pending.selection, "", pending.query)};
+        if (pending && names.includes(pending.name)) {
+            if (input?.value === pending.name) setBilibiliInput(input, "");
             delete fields.bilibiliTag;
             return "wait";
         }
         const removable = fields.bilibiliTagsCleared ? chips.filter(chip => !expected.includes(chip.name)) : chips;
         const extra = removable[0];
-        const missing = requested.filter(tag => !skipped[tag] && !names.includes(choices[tag]?.name ?? tag));
+        const missing = expected.filter(tag => !names.includes(tag));
         if (extra || missing.length || names.length !== expected.length) delete fields.bilibiliTagsVerifiedAt;
         if (extra) {
             const previous = fields.bilibiliTagRemoval;
@@ -290,81 +283,33 @@
         delete fields.bilibiliTagRemoval;
         if (matchesRequested) {
             fields.bilibiliTagsVerifiedAt ??= Date.now();
-            return Date.now() - fields.bilibiliTagsVerifiedAt >= 650 ? resolved() : "wait";
+            return Date.now() - fields.bilibiliTagsVerifiedAt >= 650 ? "bilibili-tags-ready" : "wait";
         }
         if (!missing.length) return "bilibili-tags-mismatch " + snapshot;
         if (!input || !visible(input) || !enabled(input)) return "wait";
         const name = missing[0];
         const doc = input.ownerDocument;
-        if (!pending || pending.name !== name) {
-            if (normalize(input.value)) return "bilibili-tags-review " + JSON.stringify(missing);
-            input.focus();
-            if (doc.activeElement !== input) return "wait";
-            const query = topicMatching.searchName(name);
-            setBilibiliInput(input, query);
-            if (!input.isConnected || doc.activeElement !== input || input.value !== query) {
-                return "bilibili-tags-review " + JSON.stringify(missing);
-            }
-            fields.bilibiliTag = {name, query, at: Date.now()};
+        const needsReview = "bilibili-tags-review " + JSON.stringify(missing);
+        if (pending?.committedAt) {
+            return Date.now() - pending.committedAt < 2400 ? "wait" : needsReview;
+        }
+        if (input.value && (!pending || input.value !== name)) return needsReview;
+        input.focus();
+        if (doc.activeElement !== input) return "wait";
+        if (!input.value) {
+            setBilibiliInput(input, name);
+            if (!input.isConnected || doc.activeElement !== input || input.value !== name) return needsReview;
+            fields.bilibiliTag = {name};
             return "wait";
         }
-        const elapsed = Date.now() - pending.at;
-        if (pending.selection) {
-            if (elapsed < 2400) return "wait";
-            if (input.value && input.value !== pending.query) return "bilibili-tags-review " + JSON.stringify(missing);
-            if (input.value === pending.query) setBilibiliInput(input, "");
-            skipped[name] = topicMatching.skipped(name, [], "");
-            delete fields.bilibiliTag;
-            return "wait";
+
+        pending.committedAt = Date.now();
+        // Dispatch Enter on the tag input alone so the browser cannot submit the form.
+        const win = doc.defaultView;
+        for (const type of ["keydown", "keyup"]) {
+            if (!input.isConnected || doc.activeElement !== input || input.value !== name) break;
+            input.dispatchEvent(new win.KeyboardEvent(type, {key: "Enter", code: "Enter", keyCode: 13, bubbles: true, cancelable: true}));
         }
-        if (input.value !== pending.query || doc.activeElement !== input) {
-            // A cover dialog or scheduling control can take focus while the video uploads.
-            if ((input.value && input.value !== pending.query) || pending.restored) {
-                return "bilibili-tags-review " + JSON.stringify(missing);
-            }
-            input.focus();
-            if (doc.activeElement !== input) return "wait";
-            if (!input.value) setBilibiliInput(input, pending.query);
-            fields.bilibiliTag = {name, query: pending.query, at: Date.now(), create: pending.create, restored: true};
-            return "wait";
-        }
-        const rows = [...new Set([...topicMatching.linkedOptions(input),
-            ...box.querySelectorAll('.tag-suggestion [role="option"], .tag-suggestion-item, .tag-dropdown [role="option"], .recommend-tag-item')])];
-        const candidates = rows.filter(row => visible(row) && enabled(row)).map(node => ({
-            node, name: topicMatching.name(node.querySelector('[data-tag-name], .tag-name, .name')?.textContent ||
-                node.getAttribute("data-tag-name") || (node.innerText || "").split(/\r?\n/)[0]),
-            metrics: node.innerText, create: topicMatching.isCreate(node.innerText)
-        }));
-        // Bilibili also shows recommendations based on the draft without search metrics.
-        // Include the visible recommendation when it matches the current search.
-        for (const group of find(".tag-wrp").filter(visible)) {
-            if (normalize(group.querySelector(".tag-label")?.textContent) !== "推荐标签：") continue;
-            for (const node of [...group.querySelectorAll(".tag-list .hot-tag-item")].filter(item => visible(item) && enabled(item))) {
-                const label = topicMatching.name(node.querySelector("span")?.textContent);
-                if (label && topicMatching.folded(label) === topicMatching.folded(pending.query)) {
-                    candidates.push({node, name: label, metrics: node.innerText, create: false});
-                }
-            }
-        }
-        const selected = topicMatching.choose(name, candidates, {domestic: true, reserved: names.concat(expected.filter(tag => tag !== name))});
-        const stable = topicMatching.ready(pending, candidates, elapsed);
-        if (selected && stable && (selected.tier === 0 || elapsed >= 1350)) {
-            pending.selection = selected;
-            pending.at = Date.now();
-            selected.node.click();
-            return "wait";
-        }
-        pending.create ||= topicMatching.offersCreation(name, candidates);
-        if (elapsed < (pending.create && stable ? 1500 : 2200)) return "wait";
-        const nextQuery = !selected && topicMatching.nextDomesticQuery(name, pending.query);
-        if (nextQuery) {
-            setBilibiliInput(input, nextQuery);
-            fields.bilibiliTag = {name, query: nextQuery, at: Date.now(), create: pending.create};
-            return "wait";
-        }
-        setBilibiliInput(input, "");
-        skipped[name] = topicMatching.skipped(name, pending.create ? [{create:true}] : candidates, "");
-        delete fields.bilibiliTag;
         return "wait";
     }
 

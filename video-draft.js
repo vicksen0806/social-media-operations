@@ -850,11 +850,6 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
             topicSkips = [];
             return null;
         }
-        const skippedPrefix = "bilibili-tags-skipped ";
-        if (result?.startsWith(skippedPrefix)) {
-            topicSkips = JSON.parse(result.slice(skippedPrefix.length));
-            return null;
-        }
         const extraPrefix = "bilibili-tags-extra ";
         if (result?.startsWith(extraPrefix)) {
             const extra = JSON.parse(result.slice(extraPrefix.length));
@@ -867,7 +862,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
         }
         const prefix = "bilibili-tags-review ";
         const names = result?.startsWith(prefix) ? JSON.parse(result.slice(prefix.length)) : draft.topics;
-        return "草稿已带入，请在 Safari 的「标签」栏核对「" + names.join("、") + "」。";
+        return "B 站未确认添加标签「" + names.join("、") + "」，请在 Safari 核对。";
     }
 
     function checkBilibiliTags() {
@@ -875,11 +870,6 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
         const receipt = poll("bilibili-tags-receipt");
         if (receipt === "bilibili-tags-ready") {
             topicSkips = [];
-            return null;
-        }
-        const skippedPrefix = "bilibili-tags-skipped ";
-        if (receipt?.startsWith(skippedPrefix)) {
-            topicSkips = JSON.parse(receipt.slice(skippedPrefix.length));
             return null;
         }
         const prefix = "bilibili-tags-mismatch ";
