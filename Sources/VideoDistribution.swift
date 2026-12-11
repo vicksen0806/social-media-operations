@@ -55,26 +55,17 @@ enum VideoDraftPlatform: String, CaseIterable, Sendable {
     var accountKey: String { "distribution." + rawValue + ".profile" }
     var coverSlots: [VideoCoverRatio] {
         switch self {
-        case .x, .tiktok, .instagram, .youtube, .facebook: []
+        case .x, .instagram, .facebook: []
+        case .tiktok, .youtube: [.vertical]
         case .xiaohongshu: [.portrait]
         case .douyin: [.portrait, .landscape]
         case .bilibili: [.landscape, .wide]
         }
     }
 
-    var optionalCoverPreferences: [VideoCoverRatio] {
-        switch self {
-        case .tiktok, .youtube: [.vertical, .portrait]
-        case .instagram, .facebook: [.vertical]
-        default: []
-        }
-    }
-
-    func coverRatios(in covers: [VideoCoverRatio: URL]) -> [VideoCoverRatio] {
-        if let ratio = optionalCoverPreferences.first(where: { covers[$0] != nil }) {
-            return [ratio]
-        }
-        return coverSlots
+    func missingCoverIssue(in covers: [VideoCoverRatio: URL]) -> String? {
+        let missing = coverSlots.filter { covers[$0] == nil }.map(\.rawValue)
+        return missing.isEmpty ? nil : "缺少 " + missing.joined(separator: "、") + " 封面。"
     }
 
 }
@@ -268,7 +259,11 @@ struct VideoDraft: Encodable, Sendable {
         if platform == .youtube {
             try PublicationTopics.validateYouTubeHashtagCount(PublicationTopics.hashtagNames(in: post.title + "\n" + body).count)
         }
-        let images = try platform.coverRatios(in: covers).map { ratio in
+        if let issue = platform.missingCoverIssue(in: covers) {
+            throw DistributionError.message(issue)
+        }
+        let ratios: [VideoCoverRatio] = platform.isOverseas && covers[.vertical] != nil ? [.vertical] : platform.coverSlots
+        let images = try ratios.map { ratio in
             guard let url = covers[ratio], VideoCoverRatio.detect(url) == ratio,
                   let source = CGImageSourceCreateWithURL(url as CFURL, nil),
                   let identifier = CGImageSourceGetType(source),
@@ -279,9 +274,6 @@ struct VideoDraft: Encodable, Sendable {
             let bytes = try Data(contentsOf: url)
             guard !bytes.isEmpty, bytes.count <= 5 * 1024 * 1024 else {
                 throw DistributionError.message(url.lastPathComponent + " 需要小于或等于 5 MB。")
-            }
-            if platform == .youtube && ratio == .portrait {
-                return try youtubeVerticalCover(from: source, named: url.deletingPathExtension().lastPathComponent)
             }
             return Cover(ratio: ratio.rawValue, fileName: url.lastPathComponent, mimeType: mime, bytes: bytes)
         }
@@ -324,39 +316,6 @@ struct VideoDraft: Encodable, Sendable {
         }
         hash.update(data: Data(String(values.contentModificationDate?.timeIntervalSince1970 ?? 0).utf8))
         return (draft, hash.finalize().map { String(format: "%02x", $0) }.joined())
-    }
-
-    private static func youtubeVerticalCover(from source: CGImageSource, named name: String) throws -> Cover {
-        let width = 1080
-        let height = 1920
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: 1440
-        ]
-        let failure = DistributionError.message("无法从 3:4 原图生成 YouTube 9:16 封面，请检查封面文件。")
-        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
-              let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
-              let canvas = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
-                                     space: colorSpace,
-                                     bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { throw failure }
-        // YouTube fills a Shorts thumbnail by cropping. Fit the whole design before upload.
-        canvas.setFillColor(gray: 0, alpha: 1)
-        canvas.fill(CGRect(x: 0, y: 0, width: width, height: height))
-        let scale = min(CGFloat(width) / CGFloat(image.width), CGFloat(height) / CGFloat(image.height))
-        let imageWidth = CGFloat(image.width) * scale
-        let imageHeight = CGFloat(image.height) * scale
-        canvas.interpolationQuality = .high
-        canvas.draw(image, in: CGRect(x: (CGFloat(width) - imageWidth) / 2, y: (CGFloat(height) - imageHeight) / 2,
-                                      width: imageWidth, height: imageHeight))
-
-        let data = NSMutableData()
-        guard let fitted = canvas.makeImage(),
-              let jpeg = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else { throw failure }
-        CGImageDestinationAddImage(jpeg, fitted, [kCGImageDestinationLossyCompressionQuality: 0.92] as CFDictionary)
-        guard CGImageDestinationFinalize(jpeg) else { throw failure }
-        return Cover(ratio: VideoCoverRatio.vertical.rawValue, fileName: name + "-youtube.jpg",
-                     mimeType: "image/jpeg", bytes: data as Data)
     }
 
     func open(in profile: SafariTarget, token: String, batch: VideoDraftBatch? = nil, showInSafari: Bool,

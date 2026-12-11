@@ -380,15 +380,10 @@ struct DistributionView: View {
             HStack {
                 Text(platform.name).fontWeight(.medium).frame(width: 65, alignment: .leading)
                 if materials.media?.images.isEmpty != false {
-                    let ratios = platform.coverRatios(in: materials.covers)
-                    let coverHint = if platform == .youtube && ratios == [.portrait] {
-                        "封面 3:4 → 9:16"
-                    } else if !ratios.isEmpty {
-                        "封面 " + ratios.map(\.rawValue).joined(separator: "、")
-                    } else if platform == .tiktok || platform == .youtube {
-                        "封面待选"
-                    } else {
+                    let coverHint = if platform.coverSlots.isEmpty {
                         platform.isOverseas ? "封面 9:16（可选）" : "视频默认缩略图"
+                    } else {
+                        "封面 " + platform.coverSlots.map(\.rawValue).joined(separator: "、")
                     }
                     Text(coverHint)
                         .font(.caption).foregroundStyle(.secondary)
@@ -411,12 +406,9 @@ struct DistributionView: View {
             }
             if account(platform).wrappedValue != .none,
                let issue = materialIssue(for: platform) ?? (materials.markdown == nil ? nil : copyIssue(for: platform)) {
-                Text(issue).font(.caption).foregroundStyle(.secondary)
-            }
-            if (platform == .tiktok || platform == .youtube), materials.media?.video != nil,
-               account(platform).wrappedValue != .none, platform.coverRatios(in: materials.covers).isEmpty {
-                Text("填稿前 · 缺少 9:16 或 3:4 的设计封面。")
-                    .font(.caption).foregroundStyle(.yellow)
+                let missingOverseasCover = platform.isOverseas && materials.media?.video != nil &&
+                    platform.missingCoverIssue(in: materials.covers) != nil
+                Text(issue).font(.caption).foregroundStyle(missingOverseasCover ? Color.yellow : Color.secondary)
             }
             if materials.media?.video != nil, let post = try? post(for: platform),
                let warning = platform.copyLengthWarning(title: post.title, body: post.body) {
@@ -480,8 +472,7 @@ struct DistributionView: View {
     private func materialIssue(for platform: VideoDraftPlatform) -> String? {
         switch materials.media {
         case .video:
-            let missing = platform.coverSlots.filter { materials.covers[$0] == nil }.map(\.rawValue)
-            if !missing.isEmpty { return "缺少 " + missing.joined(separator: "、") + " 封面。" }
+            return platform.missingCoverIssue(in: materials.covers)
         case .images(let pictures):
             guard DraftPlatform(rawValue: platform.rawValue) != nil else { return "此平台目前仅支持视频填稿。" }
             if platform == .x && pictures.count > 4 { return "X 图文最多支持 4 张配图。" }

@@ -408,7 +408,6 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
         if (youtube && !canClose && draft.topics?.length) poll("caption-topics-retry");
         showStage("核对上传和配文");
         const deadline = Date.now() + 900000;
-        const missingDesignCover = (draft.platform === "tiktok" || youtube) && !covers.length;
         let overseasCoverTried = false;
         let instagramFocused = false;
         let instagramPreviewFocused = false;
@@ -431,7 +430,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
         while (Date.now() < deadline) {
             checkStop();
             if (youtube && poll("youtube-review-resume") === "available") {
-                const needsCoverReview = missingDesignCover || poll("cover-finish") !== "confirmed";
+                const needsCoverReview = covers.length > 0 && poll("cover-finish") !== "confirmed";
                 return finishDraft("ready", false, {needsCoverReview}, deadline);
             }
             const tiktok = draft.platform === "tiktok";
@@ -527,7 +526,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                 canClose = false;
                 const finished = withEditor(() => {
                     let topicWarning = captionTopicWarning;
-                    let needsCoverReview = missingDesignCover;
+                    let needsCoverReview = false;
                     if (covers.length) {
                         if (overseas) {
                             try {
@@ -681,7 +680,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
             if (douyinReview) return "COPY_AND_SCHEDULE_REVIEW";
             return scheduled || "SCHEDULE_REVIEW";
         }
-        const coverWarning = needsCoverReview ? "自定义封面未确认。" : "";
+        const coverWarning = needsCoverReview ? "9:16 自定义封面未确认。" : "";
         if (youtube) {
             showStage("核对 YouTube 发布确认页");
             const review = waitFor(() => {
