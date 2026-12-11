@@ -380,8 +380,16 @@ struct DistributionView: View {
             HStack {
                 Text(platform.name).fontWeight(.medium).frame(width: 65, alignment: .leading)
                 if materials.media?.images.isEmpty != false {
-                    let coverHint = platform.isOverseas ? "封面 9:16（可选）" : platform.coverSlots.isEmpty
-                        ? "视频默认缩略图" : "封面 " + platform.coverSlots.map(\.rawValue).joined(separator: "、")
+                    let ratios = platform.coverRatios(in: materials.covers)
+                    let coverHint = if platform == .youtube && ratios == [.portrait] {
+                        "封面 3:4 → 9:16"
+                    } else if !ratios.isEmpty {
+                        "封面 " + ratios.map(\.rawValue).joined(separator: "、")
+                    } else if platform == .tiktok || platform == .youtube {
+                        "封面待选"
+                    } else {
+                        platform.isOverseas ? "封面 9:16（可选）" : "视频默认缩略图"
+                    }
                     Text(coverHint)
                         .font(.caption).foregroundStyle(.secondary)
                         .lineLimit(1).frame(width: 102, alignment: .leading)
@@ -404,6 +412,11 @@ struct DistributionView: View {
             if account(platform).wrappedValue != .none,
                let issue = materialIssue(for: platform) ?? (materials.markdown == nil ? nil : copyIssue(for: platform)) {
                 Text(issue).font(.caption).foregroundStyle(.secondary)
+            }
+            if (platform == .tiktok || platform == .youtube), materials.media?.video != nil,
+               account(platform).wrappedValue != .none, platform.coverRatios(in: materials.covers).isEmpty {
+                Text("填稿前 · 缺少 9:16 或 3:4 的设计封面。")
+                    .font(.caption).foregroundStyle(.yellow)
             }
             if materials.media?.video != nil, let post = try? post(for: platform),
                let warning = platform.copyLengthWarning(title: post.title, body: post.body) {
