@@ -115,9 +115,24 @@ struct DistributionView: View {
         if running { return "Studio 正在处理任务，请稍候。" }
         if switchingTimeZone { return "请等待系统时区切换完成。" }
         if !choosingError.isEmpty { return choosingError }
-        guard materials.media != nil else { return "请选择视频或图片。" }
         let selected = platforms.filter { account($0).wrappedValue != .none }
+        var problems = materials.missingSourceIssues(requiresVideo: selected.contains {
+            DraftPlatform(rawValue: $0.rawValue) == nil
+        })
+        if !problems.isEmpty && (materials.media == nil || selected.isEmpty) { return problems.joined(separator: "\n") }
         guard !selected.isEmpty else { return "请选择至少一个平台的分发账号。" }
+        problems += selected.flatMap { platform in
+            [materialIssue(for: platform), topicIssue(for: platform)].compactMap { $0 }.map { platform.name + " · " + $0 }
+        }
+        if let markdown = materials.markdown, FileManager.default.fileExists(atPath: markdown.path) {
+            var seen = Set<String>()
+            let copyProblems = selected.compactMap { copyIssue(for: $0) }.filter { seen.insert($0).inserted }
+            if !copyProblems.isEmpty {
+                problems.append("配文「" + markdown.lastPathComponent + "」\n" + copyProblems.joined(separator: "\n")
+                                + "\n修改后点「重新读取」。")
+            }
+        }
+        if !problems.isEmpty { return problems.joined(separator: "\n") }
         if scheduleEnabled {
             if schedulePreset == .custom {
                 let schedule = DistributionSchedule(date: scheduledDate, timeZone: .autoupdatingCurrent)
@@ -129,20 +144,7 @@ struct DistributionView: View {
                 return "国内、国外平台请按对应方案分开分发，或选自定义统一时间。"
             }
         }
-        var problems = selected.compactMap { platform in
-            (topicIssue(for: platform) ?? materialIssue(for: platform)).map { platform.name + " · " + $0 }
-        }
-        if let markdown = materials.markdown {
-            var seen = Set<String>()
-            let copyProblems = selected.compactMap { copyIssue(for: $0) }.filter { seen.insert($0).inserted }
-            if !copyProblems.isEmpty {
-                problems.append("配文「" + markdown.lastPathComponent + "」\n" + copyProblems.joined(separator: "\n")
-                                + "\n修改后点「重新读取」。")
-            }
-        } else {
-            problems.append("请选择配文 Markdown 文件。")
-        }
-        return problems.isEmpty ? nil : problems.joined(separator: "\n")
+        return nil
     }
 
     var body: some View {
@@ -474,10 +476,10 @@ struct DistributionView: View {
         case .video:
             return platform.missingCoverIssue(in: materials.covers)
         case .images(let pictures):
-            guard DraftPlatform(rawValue: platform.rawValue) != nil else { return "此平台目前仅支持视频填稿。" }
+            guard DraftPlatform(rawValue: platform.rawValue) != nil else { return "缺少视频，此平台仅支持视频填稿。" }
             if platform == .x && pictures.count > 4 { return "X 图文最多支持 4 张配图。" }
         case nil:
-            return "请选择视频或图片。"
+            return nil
         }
         return nil
     }

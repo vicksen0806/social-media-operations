@@ -64,8 +64,16 @@ enum VideoDraftPlatform: String, CaseIterable, Sendable {
     }
 
     func missingCoverIssue(in covers: [VideoCoverRatio: URL]) -> String? {
-        let missing = coverSlots.filter { covers[$0] == nil }.map(\.rawValue)
+        let files = FileManager.default
+        let missing = coverRatios(in: covers).compactMap { ratio -> String? in
+            guard let file = covers[ratio] else { return ratio.rawValue }
+            return files.fileExists(atPath: file.path) ? nil : ratio.rawValue + "（" + file.lastPathComponent + "）"
+        }
         return missing.isEmpty ? nil : "缺少 " + missing.joined(separator: "、") + " 封面。"
+    }
+
+    func coverRatios(in covers: [VideoCoverRatio: URL]) -> [VideoCoverRatio] {
+        isOverseas && covers[.vertical] != nil ? [.vertical] : coverSlots
     }
 
 }
@@ -122,6 +130,28 @@ struct VideoMaterials {
     var media: DistributionMedia?
     var markdown: URL?
     var covers: [VideoCoverRatio: URL] = [:]
+
+    func missingSourceIssues(requiresVideo: Bool = false) -> [String] {
+        let files = FileManager.default
+        var issues: [String] = []
+        switch media {
+        case .video(let video):
+            if !files.fileExists(atPath: video.path) { issues.append("缺少视频「" + video.lastPathComponent + "」。") }
+        case .images(let pictures):
+            if pictures.isEmpty { issues.append("缺少配图。") }
+            for file in pictures where !files.fileExists(atPath: file.path) {
+                issues.append("缺少配图「" + file.lastPathComponent + "」。")
+            }
+        case nil:
+            issues.append(requiresVideo ? "缺少视频。" : "缺少视频或配图。")
+        }
+        if let markdown {
+            if !files.fileExists(atPath: markdown.path) { issues.append("缺少配文文件「" + markdown.lastPathComponent + "」。") }
+        } else {
+            issues.append("缺少配文 Markdown 文件。")
+        }
+        return issues
+    }
 
     static func loadProject(_ folder: URL) throws -> Self {
         let keys: Set<URLResourceKey> = [.isRegularFileKey]
@@ -238,6 +268,9 @@ struct VideoDraft: Encodable, Sendable {
     }
 
     static func prepare(video: URL, markdown: URL, covers: [VideoCoverRatio: URL], platform: VideoDraftPlatform, topics: [String]? = nil) throws -> (Self, String) {
+        let missing = VideoMaterials(media: .video(video), markdown: markdown).missingSourceIssues() +
+            [platform.missingCoverIssue(in: covers)].compactMap { $0 }
+        if !missing.isEmpty { throw DistributionError.message(missing.joined(separator: "\n")) }
         let values = try video.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey])
         guard values.isRegularFile == true, FileManager.default.isReadableFile(atPath: video.path),
               let size = values.fileSize, size > 0 else {
@@ -259,11 +292,7 @@ struct VideoDraft: Encodable, Sendable {
         if platform == .youtube {
             try PublicationTopics.validateYouTubeHashtagCount(PublicationTopics.hashtagNames(in: post.title + "\n" + body).count)
         }
-        if let issue = platform.missingCoverIssue(in: covers) {
-            throw DistributionError.message(issue)
-        }
-        let ratios: [VideoCoverRatio] = platform.isOverseas && covers[.vertical] != nil ? [.vertical] : platform.coverSlots
-        let images = try ratios.map { ratio in
+        let images = try platform.coverRatios(in: covers).map { ratio in
             guard let url = covers[ratio], VideoCoverRatio.detect(url) == ratio,
                   let source = CGImageSourceCreateWithURL(url as CFURL, nil),
                   let identifier = CGImageSourceGetType(source),

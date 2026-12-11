@@ -254,11 +254,11 @@ struct PublicationPacket {
         trim.insert(charactersIn: "\u{FEFF}")
         let heading = lines.lazy.map { $0.trimmingCharacters(in: trim) }.first { !$0.isEmpty } ?? ""
         guard let marker = heading.range(of: #"^#[ \t]+"#, options: .regularExpression) else {
-            throw DistributionError.message("请在 Markdown 第一行用 # 写 B 站投稿标题。")
+            throw DistributionError.message("缺少 B 站投稿标题，请在 Markdown 第一行用 # 写标题。")
         }
         let title = heading[marker.upperBound...].replacingOccurrences(of: #"[ \t]+#+$"#, with: "", options: .regularExpression)
         guard !title.isEmpty else {
-            throw DistributionError.message("请填写 Markdown 第一行的 B 站标题。")
+            throw DistributionError.message("缺少 B 站投稿标题，请补齐 Markdown 第一行的标题。")
         }
         return title
     }
@@ -292,7 +292,7 @@ struct PublicationPacket {
     private static func overseasPost(title: String, body: String, key: String) throws -> Post {
         guard key == "youtube" else { return Post(title: "", body: body) }
         guard !title.isEmpty else {
-            throw DistributionError.message("请填写 YouTube 标题。")
+            throw DistributionError.message("缺少 YouTube 标题。")
         }
         return Post(title: title, body: body)
     }
@@ -411,7 +411,7 @@ struct PublicationPacket {
                                 project: URL? = nil, scope: DraftPlatform? = nil) throws -> DistributionJob {
         let fm = FileManager.default
         let soleX = posts.count == 1 && posts[DraftPlatform.x.rawValue] != nil
-        guard !images.isEmpty || soleX else { throw DistributionError.message("请添加配图") }
+        guard !images.isEmpty || soleX else { throw DistributionError.message("缺少配图。") }
         if soleX && images.count > 4 { throw DistributionError.message("X 单篇最多 4 张配图") }
         let root = DistributionJob.root
         let parent = project ?? markdown.deletingLastPathComponent()
@@ -431,6 +431,7 @@ struct PublicationPacket {
         defer { if fm.fileExists(atPath:stage.path){try? fm.removeItem(at:stage)} }
         var names = [String]()
         for (i,url) in images.enumerated() {
+            guard fm.fileExists(atPath: url.path) else { throw DistributionError.message("缺少配图「" + url.lastPathComponent + "」。") }
             guard let source = CGImageSourceCreateWithURL(url as CFURL,nil),
                   let image = CGImageSourceCreateThumbnailAtIndex(source,0,[
                     kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:true,
