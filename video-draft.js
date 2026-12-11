@@ -67,6 +67,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
     const marker = "#studio-video-" + token;
     const youtube = draft.platform === "youtube";
     const facebook = draft.platform === "facebook";
+    const foregroundIntake = ["xiaohongshu", "bilibili"].includes(draft.platform);
     const captionPicker = ["x", "tiktok", "instagram", "youtube", "facebook"].includes(draft.platform);
     // YouTube turns the fragment into a route, while Facebook drops it when creating a reel editor.
     const claimAfterNavigation = youtube || facebook;
@@ -174,7 +175,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
         if (!tab && stopRequested()) return "STOP_UNCONFIRMED";
         if (!tab) throw Error("找不到新打开的投稿标签页，请在 " + profile + " 检查平台登录和投稿页。");
     }
-    if (presentation === "foreground") {
+    if (presentation === "foreground" && !foregroundIntake) {
         waitFor(() => withForeground(() => true, {opening: true}) === true, 12000, 0.12);
         checkStop();
     }
@@ -299,15 +300,35 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
     function uploadDraft() {
         showStage("等待视频投稿页");
         let status;
-        const readyDeadline = Date.now() + 45000;
-        const youtubeFocusAfter = Date.now() + 5000;
-        let youtubeFocused = false;
-        while (Date.now() < readyDeadline) {
-            checkStop();
+        const ready = value => ["transfer", "submitted", "ready"].includes(value);
+        const checkLogin = () => {
             const address = ifPresent(() => tab.url()) || "";
             if (/\/(?:login|i\/flow\/login|account\/access)(?:[/?#]|$)|^https:\/\/passport\./.test(address)) {
                 throw Error("请先在 " + profile + " 登录平台，再点分发。");
             }
+        };
+        if (foregroundIntake) {
+            // Safari can defer mounting the composer and its SDK until the tab is selected.
+            status = waitFor(() => {
+                const result = withForeground(() => {
+                    showStage("加载 Safari 视频投稿页");
+                    return waitFor(() => {
+                        checkLogin();
+                        const value = ifPresent(() => step(win, tab, "begin"));
+                        return ready(value) ? value : undefined;
+                    }, 18000, 0.2);
+                }, {opening: true, temporary: presentation !== "foreground"});
+                checkLogin();
+                return ready(result) ? result : undefined;
+            }, 90000, 0.25);
+            checkStop();
+        }
+        const readyDeadline = Date.now() + 45000;
+        const youtubeFocusAfter = Date.now() + 5000;
+        let youtubeFocused = false;
+        while (!foregroundIntake && Date.now() < readyDeadline) {
+            checkStop();
+            checkLogin();
             status = poll("begin");
             if (overseas && status === "open-composer") withEditor(() => poll("open-composer"));
             if (youtube && !youtubeFocused && Date.now() >= youtubeFocusAfter && !["transfer", "submitted", "ready"].includes(status)) {
@@ -317,12 +338,12 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                 }, {temporary: true});
                 if (foregroundResult !== "foreground-busy") status = foregroundResult;
             }
-            if (status === "transfer") canClose = true;
-            if (["transfer", "submitted", "ready"].includes(status)) break;
+            if (ready(status)) break;
             delay(0.12);
         }
         if (status === "ready") return "READY";
         if (status === "transfer") {
+            canClose = true;
             showStage("传送视频到 Safari 0%");
             const file = $.NSFileHandle.fileHandleForReadingAtPath(videoPath);
             if (!file || file.isNil()) throw Error("无法读取原视频，请重新选择。");
@@ -363,23 +384,24 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                     checkStop();
                     if (!handoff) throw Error("Safari 暂时无法切到 Facebook 上传控件，请重试该平台。");
                     submitted = handoff.receipt;
-                } else if (draft.platform === "bilibili") {
-                    // The visible uploader can ignore a drop while its Safari tab is in the background.
+                } else if (foregroundIntake) {
                     const handoff = waitFor(() => {
                         const result = withForeground(() => {
-                            if (!waitFor(() => poll("bilibili-upload-focus") === "available", 3500)) {
-                                throw Error("B 站前台投稿页的上传控件还未就绪，请在 Safari 核对后重试。");
+                            showStage("交给平台上传视频");
+                            if (!waitFor(() => poll("domestic-upload-focus") === "available", 12000)) {
+                                checkStop();
+                                throw Error("Safari 投稿页的上传控件还未就绪，请核对投稿页后重试。");
                             }
                             const receipt = handOff();
                             if (receipt === "submitted") {
-                                waitFor(() => poll("bilibili-upload-started") === "available", 8000);
+                                waitFor(() => poll("domestic-upload-started") === "available", 12000);
                             }
                             return {receipt};
                         }, {temporary: true});
                         return result === "foreground-busy" ? undefined : result;
-                    }, 75000);
+                    }, 90000);
                     checkStop();
-                    if (!handoff) throw Error("Safari 暂时无法切到 B 站上传控件，请重试该平台。");
+                    if (!handoff) throw Error("Safari 暂时无法切到上传控件，请重试该平台。");
                     submitted = handoff.receipt;
                 } else {
                     submitted = handOff();

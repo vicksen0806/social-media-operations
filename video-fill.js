@@ -19,6 +19,10 @@
     const visible = node => node.getClientRects().length > 0;
     const normalize = text => (text || "").replace(/[\u200b\ufeff]/g, "").replace(/\s+/g, " ").trim();
     const youtube = draft.platform === "youtube";
+    const bilibili = draft.platform === "bilibili";
+    const xiaohongshu = draft.platform === "xiaohongshu";
+    const foregroundIntake = bilibili || xiaohongshu;
+    const activePage = () => document.visibilityState === "visible" && document.hasFocus();
     if (["topics", "bilibili-tags", "caption-topics"].includes(mode)) {
         const limit = topicMatching.limitNotice(document, visible);
         if (limit) throw Error("平台提示话题或标签数量受限 · " + limit);
@@ -130,7 +134,7 @@
     if (draft.platform === "bilibili") {
         for (const frame of document.querySelectorAll("iframe")) {
             try {
-                if (frame.contentDocument?.location.origin === target.origin) docs.push(frame.contentDocument);
+                if (visible(frame) && frame.contentDocument?.location.origin === target.origin) docs.push(frame.contentDocument);
             } catch (_) {}
         }
     }
@@ -152,17 +156,25 @@
         });
         const explicit = inputs.filter(input => input.matches(spec.upload || 'input[type="file"]') &&
             /video|\.(?:mp4|mov|m4v|webm|avi|mkv|flv)/i.test(input.accept));
-        if (draft.platform === "bilibili") {
-            const uploaderInputs = explicit.filter(input => {
+        if (bilibili) {
+            const videoInputs = explicit.concat(inputs.filter(input => !input.accept.trim() && input.matches(spec.upload)));
+            const uploaderInputs = videoInputs.filter(input => {
                 const wrapper = input.closest(".bcc-upload-wrapper");
                 return wrapper && visible(wrapper);
             });
             if (uploaderInputs.length) return uploaderInputs.length === 1 ? uploaderInputs[0] : null;
+            const legacyInputs = videoInputs.filter(input => biliDropArea(input));
+            return legacyInputs.length === 1 ? legacyInputs[0] : null;
         }
         if (draft.platform === "facebook" && explicit.length > 1) {
             const reelInputs = explicit.filter(input => input.parentElement?.parentElement?.querySelector(
                 '[role="button"][aria-label="Upload video for Reel"], button[aria-label="Upload video for Reel"]'));
             return reelInputs.length === 1 ? reelInputs[0] : null;
+        }
+        if (xiaohongshu) {
+            const uploaders = inputs.filter(input => input.matches(spec.upload) &&
+                visible(input.closest(".upload-wrapper") || input.parentElement));
+            return uploaders.length === 1 ? uploaders[0] : null;
         }
         if (draft.platform === "x") {
             const matches = inputs.filter(input => input.matches(spec.upload));
@@ -495,6 +507,15 @@
         if (attached().includes(actualName(name))) {
             advance();
             return "topics-working";
+        }
+        // The Douyin editor still lists search suggestions after reaching its five linked topics.
+        const douyinTopicLimit = 5;
+        if (isDouyin && !flow.phase && attached().length >= douyinTopicLimit) {
+            const skipped = videoTopics.slice(flow.index).filter(original => !attached().includes(actualName(original)))
+                .map(original => "#" + original + "（抖音已达 " + douyinTopicLimit + " 个话题上限）");
+            delete fields.topicFlow;
+            editor.blur();
+            return "topics-missing " + JSON.stringify([...flow.missing.map(item => item.message), ...skipped]);
         }
         const query = "#" + name;
         const preferredQuery = "#" + topicMatching.searchName(name);
@@ -1164,19 +1185,20 @@
         return "wait";
     }
 
-    if (mode === "bilibili-upload-focus") {
-        if (draft.platform !== "bilibili" || document.visibilityState !== "visible" || !document.hasFocus()) return "wait";
-        const input = fileInput();
-        // The SDK inserts its hidden inputs before the actual uploader has mounted.
-        const uploaderReady = input && (input.closest(".bcc-upload-wrapper") ||
-            biliDropArea(input) || !input.closest("micro-app-body#video-up"));
-        return uploaderReady ? "available" : "wait";
+    const bilibiliFileRows = () => {
+        const names = [normalize(draft.fileName), normalize(draft.fileName.replace(/\.[^.]+$/, ""))];
+        return find(".file-item").filter(item => visible(item) &&
+            ([...item.querySelectorAll("[title]")].some(node => names.includes(normalize(node.title))) ||
+                (item.innerText || "").split(/\r?\n/).some(line => names.includes(normalize(line)))));
+    };
+    if (mode === "domestic-upload-focus") {
+        return foregroundIntake && activePage() && fileInput() ? "available" : "wait";
     }
-    if (mode === "bilibili-upload-started") {
-        const stem = draft.fileName.replace(/\.[^.]+$/, "");
-        const accepted = draft.platform === "bilibili" && submitted && find(".file-item").some(item =>
-            visible(item) && (item.innerText || "").split(/\r?\n/).some(line =>
-                [draft.fileName, stem].includes(line.trim())));
+    if (mode === "domestic-upload-started") {
+        if (!submitted) return "wait";
+        const accepted = bilibili ? bilibiliFileRows().length > 0 :
+            xiaohongshu && (Boolean(one(spec.title) && one(spec.body)) ||
+                find('video, [role="progressbar"], [class*="upload-progress"]').some(visible));
         return accepted ? "available" : "wait";
     }
 
@@ -1188,6 +1210,7 @@
             if (!emptyLegacyDraft) return "submitted";
             sessionStorage.removeItem(key);
         }
+        if (foregroundIntake && !activePage()) return "wait";
         const input = fileInput();
         const editor = one(spec.body);
         if (draft.platform === "x" && !editor) return "wait";
@@ -1201,7 +1224,7 @@
         store("transferring");
         const transfer = {token, input, chunks: [], size: 0};
         transfer.receive = value => {
-            if (window[stateKey] !== transfer || sessionStorage.getItem(key) !== "transferring" || !input.isConnected) {
+            if (window[stateKey] !== transfer || sessionStorage.getItem(key) !== "transferring" || (!foregroundIntake && !input.isConnected)) {
                 throw Error("投稿页已刷新，请重试。");
             }
             const bytes = decode(value);
@@ -1223,8 +1246,8 @@
     if (mode === "chunk" || mode === "upload") {
         if (state?.token !== token || saved !== "transferring") throw Error("投稿页已刷新，请重试。");
         if (mode === "chunk") return state.receive(chunk);
-        const input = draft.platform === "bilibili" ? fileInput() : state.input;
-        if (state.size !== draft.size || !input?.isConnected || input.files.length ||
+        const input = foregroundIntake ? fileInput() : state.input;
+        if ((foregroundIntake && !activePage()) || state.size !== draft.size || !input?.isConnected || input.files.length ||
             getText(one(spec.body)) || getText(spec.title && one(spec.title))) {
             throw Error("上传控件或草稿已有变化，请在 Safari 核对。");
         }
@@ -1339,7 +1362,7 @@
             }
             return "advance-composer";
         }
-        if (draft.platform === "bilibili" && saved === "submitted" && fileInput()) {
+        if (bilibili && saved === "submitted" && fileInput() && !bilibiliFileRows().length) {
             fields.submittedAt ||= Date.now();
             if (Date.now() - fields.submittedAt >= 20000) {
                 sessionStorage.removeItem(key);
@@ -1548,9 +1571,7 @@
         }
         delete fields.bilibiliCounterMismatchAt;
         if (fields.titleAt && Date.now() - fields.titleAt < 900) return "editable";
-        const completedUpload = find(".file-item").some(row =>
-            [...row.querySelectorAll("[title]")].some(node =>
-                [fileStem, normalize(draft.fileName)].includes(normalize(node.title))) &&
+        const completedUpload = bilibiliFileRows().some(row =>
             [...row.querySelectorAll(".file-item-content-status-text .success")].some(node =>
                 visible(node) && normalize(node.textContent) === "上传完成"));
         if (!completedUpload) return "editable";
