@@ -230,19 +230,24 @@
           createSeen ||= matcher ? matcher.offersCreation(tag, options) : options.some(option => option.create &&
             (!option.name || option.name.toLowerCase() === tag.toLowerCase()));
           if (!matcher) return options.find(option => !option.create && option.name === tag)?.item;
-          const settled = matcher.ready(timing, options, Date.now() - since);
-          const choice = matcher.choose(tag, options, {domestic: true, reserved: anchors.map(topicName).concat(tags.filter(name => name !== tag))});
-          if (!settled || !choice || (choice.tier > 0 && Date.now() - since < 1300)) return false;
-          selected = choice;
-          return choice.item;
-        }, matcher ? 2400 : (offer ? 800 : 4800));
+          const reserved = anchors.map(topicName).concat(tags.filter(name => name !== tag));
+          const result = matcher.xhsSearch(timing, tag, activeQuery, options, reserved, Date.now() - since);
+          if (!result) return false;
+          selected = result.choice;
+          return selected?.item;
+        }, matcher ? matcher.xhsSearchTimeout : (offer ? 800 : 4800));
       }
       let match = await findMatch(priorNames);
       while (!match) {
         const nextQuery = matcher ? matcher.nextDomesticQuery(tag, activeQuery) : (activeQuery !== query ? tag : null);
         if (!nextQuery) break;
         const next = "#" + nextQuery;
-        if (!clearQuery(editor, activeQuery) || !document.execCommand("insertText", false, next)) {
+        if (!clearQuery(editor, activeQuery) || !document.execCommand("insertText", false, "#")) {
+          throw new Error("请在 Safari 核对话题搜索词。");
+        }
+        await delay(16);
+        checkEditor();
+        if (!editor.textContent.endsWith("#") || !document.execCommand("insertText", false, nextQuery)) {
           throw new Error("请在 Safari 核对话题搜索词。");
         }
         activeQuery = next;

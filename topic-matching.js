@@ -76,6 +76,26 @@ const topicMatching = (() => {
         return elapsed >= minimum && Date.now() - flow.stableAt >= 250;
     }
 
+    // Xiaohongshu may keep suggestions for the previous input on screen.
+    // Give the full query time to resolve before considering any substitute.
+    const xhsSearchTimeout = 4000;
+    function xhsSearch(flow, requested, query, candidates, reserved, elapsed) {
+        const stable = ready(flow, candidates, elapsed);
+        const original = folded(requested), key = folded(query);
+        const related = candidates.filter(item => {
+            if (!hasChinese(original)) return true;
+            const actual = folded(item.name);
+            if (actual === original) return true;
+            if (!key || !actual.includes(key)) return false;
+            // A broad prefix alone (e.g. 个人) cannot justify a different topic.
+            return original.includes(actual) || Array.from(key).length * 2 > Array.from(original).length;
+        });
+        const choice = choose(requested, related, {domestic: true, reserved});
+        if (stable && choice && (choice.tier <= 1 || elapsed >= 3000)) return {choice};
+        if (elapsed >= xhsSearchTimeout) return {choice: null};
+        return null;
+    }
+
     function receipt(requested, selected, prefix = "#", query = requested) {
         const shortened = folded(requested) !== folded(query) ? "，缩短为「" + name(query) + "」后找到推荐" : "";
         return folded(requested) === folded(selected.name) ? null :
@@ -138,5 +158,5 @@ const topicMatching = (() => {
         return lists.flatMap(list => [...(list?.querySelectorAll('[role="option"]') || [])]);
     }
 
-    return {name, searchName, nextDomesticQuery, folded, tier, choose, ready, receipt, popularity, candidates, linkedOptions, isCreate, offersCreation, skipped, limitNotice};
+    return {name, searchName, nextDomesticQuery, folded, tier, choose, ready, xhsSearch, xhsSearchTimeout, receipt, popularity, candidates, linkedOptions, isCreate, offersCreation, skipped, limitNotice};
 })();

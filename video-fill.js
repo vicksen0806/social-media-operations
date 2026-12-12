@@ -629,9 +629,9 @@
         if (flow.phase === "xhs-retry") {
             if (Date.now() - flow.at < 450) return "topics-working";
             focus();
-            if (!insert(fullQuery)) throw Error("小红书未接收话题搜索词 " + fullQuery);
-            flow.query = fullQuery;
-            flow.phase = "search";
+            if (!insert("#")) throw Error("小红书未打开话题搜索。");
+            flow.query = "#";
+            flow.phase = "hash";
             flow.at = Date.now();
             return "topics-working";
         }
@@ -651,10 +651,8 @@
                 if (!insert(prefix)) throw Error("抖音未接收话题搜索词 " + query);
                 flow.query = "#" + prefix;
             } else {
-                const prefix = /[a-zａ-ｚ]/i.test(word) ? word : Array.from(word).slice(0, 2).join("");
                 focus();
-                if (!insert(prefix)) throw Error("小红书未接收话题搜索词 " + query);
-                flow.query = "#" + prefix;
+                if (!insert(word)) throw Error("小红书未接收话题搜索词 " + query);
             }
             flow.phase = "search";
             flow.at = Date.now();
@@ -669,9 +667,8 @@
             return "topics-working";
         }
         const elapsed = Date.now() - flow.at;
-        if (flow.query !== fullQuery && !flow.search) {
+        if (isDouyin && flow.query !== fullQuery && !flow.search) {
             if (elapsed < 1250) return "topics-working";
-            if (!isDouyin) focus();
             if (!insert(fullQuery.slice(flow.query.length))) {
                 throw Error("网站未接收完整话题搜索词 " + query);
             }
@@ -692,16 +689,18 @@
         const search = flow.search ||= {};
         const reserved = attached().concat(videoTopics.filter(original => original !== name));
         flow.createSeen ||= topicMatching.offersCreation(name, candidates);
-        const selected = topicMatching.choose(name, candidates, {domestic: true, reserved});
-        const stable = topicMatching.ready(search, candidates, elapsed);
+        const xhs = !isDouyin && topicMatching.xhsSearch(search, name, flow.query, candidates, reserved, elapsed);
+        if (!isDouyin && !xhs) return "topics-working";
+        const selected = isDouyin ? topicMatching.choose(name, candidates, {domestic: true, reserved}) : xhs.choice;
+        const stable = !isDouyin || topicMatching.ready(search, candidates, elapsed);
         const fallbackReady = stable && elapsed >= 1500;
-        const searchTimeout = flow.retryQuery ? 2600 : isDouyin ? 5500 : 3000;
-        if (selected && stable && (selected.tier === 0 || fallbackReady)) {
+        const searchTimeout = flow.retryQuery ? 2600 : 5500;
+        if (selected && stable && (!isDouyin || selected.tier === 0 || fallbackReady)) {
             flow.selected = selected;
             flow.phase = "selected";
             flow.at = Date.now();
             selected.node.click();
-        } else if (fallbackReady && flow.createSeen && !selected || elapsed >= searchTimeout) {
+        } else if (!isDouyin || (fallbackReady && flow.createSeen && !selected) || elapsed >= searchTimeout) {
             const nextQuery = !selected && topicMatching.nextDomesticQuery(name, flow.query);
             if (isDouyin) {
                 const retry = nextQuery ? "#" + nextQuery : "";
