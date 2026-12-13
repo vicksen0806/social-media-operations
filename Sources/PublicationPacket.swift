@@ -85,6 +85,12 @@ struct PublicationTopics: Sendable {
         return result.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    // Allow for every prefix plus the full spelling and its original-case retry.
+    // This is an outer watchdog, not a delay between individual lookups.
+    static func searchTimeout(base: TimeInterval, names: [String]) -> TimeInterval {
+        names.reduce(base) { $0 + 20 + 6 * TimeInterval($1.unicodeScalars.count) }
+    }
+
     static func hashtagNames(in source: String) -> [String] {
         hashtags(in: source).map { $0.name }
     }

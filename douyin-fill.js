@@ -101,6 +101,7 @@
         if (body()!==normalize(expected(state.index)+" #")) return "WAIT";
         focusEnd();
         paste(state.query.slice(1));
+        delete state.signature;
         advance("search");
     } else if (state.phase==="search") {
         if (body()!==normalize(expected(state.index) + " " + state.query)) return "WAIT";
@@ -109,7 +110,7 @@
             return {node, name: topicMatching.name(label.textContent), metrics: node.innerText, create: topicMatching.isCreate(node.innerText)};
         });
         const reserved = state.choices.filter(Boolean).concat(tags.filter(name => name !== tag));
-        const selected = topicMatching.choose(tag, candidates, {domestic: true, reserved});
+        const selected = topicMatching.choose(tag, candidates, {query: state.query, reserved});
         state.createSeen ||= topicMatching.offersCreation(tag, candidates);
         if (selected && topicMatching.ready(state, candidates, Date.now() - state.at) &&
             (selected.tier === 0 || waited(1400))) {
@@ -117,9 +118,9 @@
             state.choices[state.index] = "#" + selected.name;
             selected.node.click();
             advance("selected");
-        } else if (waited(3000) || (waited(1500) && state.createSeen && !selected)) {
+        } else if (waited(selected ? 3800 : 3000) || (waited(1500) && state.createSeen && !selected)) {
             if (!clearProbe(state.query)) throw Error("请在 Safari 清除未关联的话题 " + state.query + "。");
-            const nextQuery = !selected && topicMatching.nextDomesticQuery(tag, state.query);
+            const nextQuery = !selected && topicMatching.nextQuery(tag, state.query);
             if (nextQuery) {
                 state.query = "#" + nextQuery;
                 advance("toolbar");

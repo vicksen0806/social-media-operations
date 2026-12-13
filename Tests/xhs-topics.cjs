@@ -28,7 +28,7 @@ test("full spelling and original case precede shorter queries, exact match outra
     for (const expected of ["ai建站", "AI建站"]) {
         assert.equal(key, expected);
         assert.equal(complete(tag, key, [row("ai", "221.1亿")]), null);
-        key = matcher.nextDomesticQuery(tag, key);
+        key = matcher.nextQuery(tag, key);
     }
     assert.equal(key, "AI建");
     const match = complete(tag, key, [row("AI建", "897"), row("AI建模", "2987.7万"),
@@ -45,7 +45,14 @@ test("stale prefix suggestions, late same-name row, and broad-prefix fallback", 
     assert.equal(poll(1500, old), null);
     assert.equal(poll(2100, next), null);
     assert.equal(poll(2500, next).choice.name, "个人网站");
+    assert.equal(complete("个人网站", "个人网", old), null);
     assert.equal(complete("个人网站", "个人", old), null);
+    const flow = {previousSignature: "[]"};
+    const fresh = [row("个人网站制作", "2亿"), row("个人网页", "4亿")];
+    now = 0;
+    assert.equal(matcher.xhsSearch(flow, "个人网站", "#个人", fresh, [], 0), null);
+    now = 3500;
+    assert.equal(matcher.xhsSearch(flow, "个人网站", "#个人", fresh, [], now).choice.name, "个人网页");
 });
 
 test("same-name ignores case, reserved and create-only options are excluded", () => {

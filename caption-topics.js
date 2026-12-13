@@ -62,13 +62,12 @@ const captionTopics = (() => {
             return found.length === 1 ? found[0] : null;
         };
         const label = row => {
-            if (platform === "facebook") {
-                // Search highlighting can wrap just the typed prefix in a span.
-                const full = row.innerText?.trim().match(/^[#＃][\p{L}\p{M}\p{N}_\p{Cf}]+(?=\s|$)/u);
-                if (full) return full[0];
-            }
+            const displayed = row.localName === "ytcp-hashtag-suggestion" && row.querySelector("#display-name")?.textContent;
+            if (displayed) return displayed;
+            // Highlighted prefixes can occupy a separate span on any platform.
+            const full = row.innerText?.trim().match(/^[#＃][\p{L}\p{M}\p{N}_\p{Cf}]+(?=\s|$)/u);
+            if (full) return full[0];
             if (youtubeLabels?.has(row)) return youtubeLabels.get(row);
-            if (row.localName === "ytcp-hashtag-suggestion") return row.querySelector("#display-name")?.textContent;
             const labels = [...row.querySelectorAll('[data-testid="typeaheadResult"], [data-hashtag], span, div, #text, #name')]
                 .map(node => node.textContent.trim()).filter(text => /^[#＃][\p{L}\p{M}\p{N}_\p{Cf}]+$/u.test(text));
             const names = [...new Set(labels)];
@@ -337,7 +336,7 @@ const captionTopics = (() => {
             flow.index++;
             if (selected) {
                 flow.used.push(selected.name);
-                const note = topicMatching.receipt(next.name, selected);
+                const note = topicMatching.receipt(next.name, selected, "#", pending.query);
                 if (note) flow.notes.push(note);
             }
             delete flow.pending;
@@ -348,7 +347,7 @@ const captionTopics = (() => {
                 ? "#" + next.name + "（看到候选，平台未确认选择）"
                 : !pending.sawOptions && (platform === "instagram" || platform === "youtube")
                     ? "#" + next.name + "（平台未返回可读的话题候选）"
-                    : topicMatching.skipped(next.name, pending.create ? [{create:true}] : []));
+                    : topicMatching.skipped(next.name, pending.create || pending.createSeen ? [{create:true}] : []));
             finish(pending.prefix, null);
             return "wait";
         };
@@ -389,15 +388,14 @@ const captionTopics = (() => {
             return "wait";
         }
         if (actual !== compare(typed)) {
-            return elapsed < 1300 && [flow.expected, pending.original].some(value => actual === compare(value))
+            return elapsed < 1300 && [flow.expected, pending.original, pending.previous].some(value => value != null && actual === compare(value))
                 ? "wait" : "caption-topics-copy-changed";
         }
         const rows = options(editor, platform, visible, enabled);
         pending.sawOptions ||= rows.length > 0;
         pending.create ||= topicMatching.offersCreation(next.name, rows);
         const reserved = flow.used.concat(plan.steps.filter(step => step.name !== next.name).map(step => step.name));
-        const candidate = topicMatching.choose(next.name, rows, {reserved, joinedSuffix: platform === "youtube",
-            containedQuery: facebook});
+        const candidate = topicMatching.choose(next.name, rows, {reserved, query: pending.query});
         const stable = topicMatching.ready(pending, rows, elapsed, facebook ? 850 : 600);
         if (candidate && stable && (candidate.tier <= 1 || elapsed >= 1400)) {
             pending.selected = candidate;
@@ -412,8 +410,10 @@ const captionTopics = (() => {
             return "wait";
         }
         const pasteFirst = platform === "instagram";
-        const wait = platform === "x" ? 1750 : platform === "tiktok" || platform === "youtube" || pasteFirst ? 5700 : 3600;
-        if (platform === "youtube" && !pending.splitRetried && !rows.length && elapsed >= 1700) {
+        const shortened = topicMatching.folded(next.name) !== topicMatching.folded(pending.query);
+        const wait = shortened ? 2200 : platform === "x" ? 1750 :
+            platform === "tiktok" || platform === "youtube" || pasteFirst ? 5700 : 3600;
+        if (platform === "youtube" && !shortened && !pending.splitRetried && !rows.length && elapsed >= 1700) {
             // Studio can ignore a whole hashtag inserted at once. Give its textbox a separate final character edit.
             const last = Array.from(pending.query).at(-1);
             if (!edit(editor, "", last)) return "wait";
@@ -422,26 +422,26 @@ const captionTopics = (() => {
             pending.at = now;
             return "wait";
         }
-        if (pasteFirst && !pending.nativeRetry && !rows.length && elapsed >= 1700) {
+        if ((pasteFirst || (nativeTyping && tiktokHashtagButton(editor, visible, enabled))) &&
+            !shortened && !pending.nativeRetry && !rows.length && elapsed >= 1700) {
             if (!edit(editor, "", pending.query)) return "wait";
             flow.pending = {...pending, at: now, nativeRetry: true, retryAfterErase: true};
             return "wait";
         }
         const lookupEnded = pending.create && stable && elapsed >= 1750 || elapsed >= wait;
-        if (!lookupEnded) return "wait";
-        if (!candidate && !pending.originalRetried && next.query !== next.tag &&
-            edit(editor, next.tag, pending.query)) {
-            flow.pending = {...pending, query: next.tag, originalRetried: true, at: now};
-            return "wait";
-        }
-        if (pending.create && !candidate) return skip();
-        // Probing a shorter query is useful where the picker visibly limits its result list.
-        if (facebook && !pending.retried && /^[a-z]{5,}$/i.test(next.name) && rows.length) {
-            const shorter = next.query.slice(0, -1);
-            if (edit(editor, shorter, pending.query)) {
-                flow.pending = {...pending, query: shorter, retried: true, at: now};
-                return "wait";
+        if (!lookupEnded || (candidate && elapsed < wait + 800)) return "wait";
+        const key = topicMatching.nextQuery(next.name, pending.query);
+        if (key) {
+            const query = "#" + key;
+            // A real trailing deletion also wakes editors which ignore pasted queries.
+            const trim = pending.query.startsWith(query);
+            if (!edit(editor, trim ? "" : query, trim ? pending.query.slice(query.length) : pending.query)) {
+                return "caption-topics-copy-changed";
             }
+            flow.pending = {prefix: pending.prefix, original: pending.original, previous: typed,
+                query, at: now, sawOptions: pending.sawOptions, nativeRetry: pending.nativeRetry,
+                splitRetried: pending.splitRetried, createSeen: pending.createSeen || pending.create};
+            return "wait";
         }
         return skip();
     }

@@ -218,9 +218,10 @@
         }
         return true;
       };
+      let timing = {};
       async function findMatch(before) {
         const since = Date.now();
-        const timing = {};
+        timing = {previousSignature: timing.signature};
         return waitForTopic(() => {
           if (confirmedInEditor()) return true;
           if (!editor.textContent.endsWith(activeQuery)) throw new Error("正文已变化，已暂停添加话题。");
@@ -239,7 +240,7 @@
       }
       let match = await findMatch(priorNames);
       while (!match) {
-        const nextQuery = matcher ? matcher.nextDomesticQuery(tag, activeQuery) : (activeQuery !== query ? tag : null);
+        const nextQuery = matcher ? matcher.nextQuery(tag, activeQuery) : (activeQuery !== query ? tag : null);
         if (!nextQuery) break;
         const next = "#" + nextQuery;
         if (!clearQuery(editor, activeQuery) || !document.execCommand("insertText", false, "#")) {

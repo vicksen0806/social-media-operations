@@ -79,7 +79,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
     const scheduleSource = draft.schedule ? readText(editorPath.replace(/video-fill\.js$/, "native-schedule.js")) : "null";
     const overseas = ["tiktok", "instagram", "youtube", "facebook"].includes(draft.platform);
     const topicWorkTime = (draft.topics || []).reduce((time, name) =>
-        time + 20000 + (/\p{Script=Han}/u.test(name) ? Array.from(name).length * 5000 : 0), 5000);
+        time + 20000 + Array.from(name).length * (captionPicker ? 3500 : 6000), 5000);
     const overseasSource = overseas ? readText(editorPath.replace(/video-fill\.js$/, "overseas-video-fill.js")) : "null";
     const safari = Application("com.apple.Safari");
     const foreground = foregroundPath && $.NSFileHandle.fileHandleForUpdatingAtPath(foregroundPath);
@@ -429,8 +429,9 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
 
         if (youtube && !canClose && draft.topics?.length) poll("caption-topics-retry");
         showStage("核对上传和配文");
-        const deadline = Date.now() + 900000;
+        const deadline = Date.now() + 900000 + topicWorkTime;
         let overseasCoverTried = false;
+        let instagramCoverChecked = false;
         let instagramFocused = false;
         let instagramPreviewFocused = false;
         let facebookPreviewFocused = false;
@@ -456,20 +457,16 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                 return finishDraft("ready", false, {needsCoverReview}, deadline);
             }
             const tiktok = draft.platform === "tiktok";
-            if (tiktok && covers.length && !overseasCoverTried && poll("tiktok-cover-step") === "available") {
+            const instagram = draft.platform === "instagram";
+            if (covers.length && !overseasCoverTried &&
+                ((tiktok && poll("tiktok-cover-step") === "available") ||
+                 (instagram && poll("cover-available") === "available"))) {
                 const covered = withForeground(() => {
                     overseasCoverTried = true;
-                    try { uploadCovers(); } catch (_) { checkStop(); }
+                    try { uploadCovers(instagram); } catch (_) { checkStop(); }
                     return true;
                 }, {temporary: true});
                 if (covered === "foreground-busy") { delay(0.25); continue; }
-            }
-            if (draft.platform === "instagram" && covers.length && !overseasCoverTried &&
-                poll("cover-available") === "available") {
-                withEditor(() => {
-                    overseasCoverTried = true;
-                    try { uploadCovers(true); } catch (error) { checkStop(); }
-                });
             }
             let result;
             try { result = poll("verify-passive"); }
@@ -503,10 +500,15 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
             }
             if (result === "advance-composer") {
                 // The Instagram cover input exists only between Crop and New reel.
-                if (draft.platform === "instagram" && covers.length && !overseasCoverTried &&
-                    poll("instagram-cover-step") === "available") {
-                    overseasCoverTried = true;
-                    try { uploadCovers(); } catch (_) { checkStop(); }
+                if (instagram && !instagramCoverChecked && covers.length && poll("instagram-cover-step") === "available" &&
+                    poll("cover-finish") !== "confirmed") {
+                    const covered = withForeground(() => {
+                        instagramCoverChecked = true;
+                        overseasCoverTried = true;
+                        try { uploadCovers(); } catch (_) { checkStop(); }
+                        return true;
+                    }, {temporary: true});
+                    if (covered === "foreground-busy") { delay(0.25); continue; }
                 }
                 withEditor(() => poll("advance-composer"));
                 delay(0.5);
@@ -558,10 +560,8 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                                     checkStop();
                                     if (!ready) throw Error("YouTube 仍在处理成片，自定义封面尚未上传。");
                                     uploadFocusedCover("YouTube");
-                                } else if (facebook) {
-                                    uploadFocusedCover("Facebook");
-                                } else if (!youtube) {
-                                    uploadCovers();
+                                } else if (!youtube && poll("cover-finish") !== "confirmed") {
+                                    uploadFocusedCover(facebook ? "Facebook" : instagram ? "Instagram" : "TikTok");
                                 }
                             } catch (error) {
                                 checkStop();
@@ -799,7 +799,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                     return;
                 }
                 return typeof response === "string" && response.startsWith("caption-topics-") ? response : undefined;
-            }, readback ? 3500 : Math.min(8000 + draft.topics.length * 11000, 180000), 0.25);
+            }, readback ? 3500 : topicWorkTime, 0.25);
         } finally {
             if (inputSource) {
                 runCaptionHelper(["--end-safari-topic-input", ...inputSource.split("\n")], {restoring: true});

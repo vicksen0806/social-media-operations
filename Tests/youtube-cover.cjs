@@ -21,7 +21,7 @@ function fixture() {
             return {ok: true, blob: async () => src === "blob:wrong" ? new Blob(["other"]) : file};
         }
     })({platform: "youtube", visible: () => true});
-    return {flow, video, tries: () => tries, check: () => controls.youtubeCoverCheck(flow),
+    return {flow, video, tries: () => tries, check: () => controls.coverCheck(flow),
         tick: async () => {await new Promise(resolve => setImmediate(resolve)); now += 1200;}};
 }
 

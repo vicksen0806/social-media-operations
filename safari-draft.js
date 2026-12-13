@@ -109,10 +109,13 @@ function fillSafari(argv) {
         if (started !== "started") throw Error("未能启动自动填稿。");
     }
     operation = "核对编辑器结果";
-    for (let n = 0; n < 750; n++) {
+    const copy = JSON.parse(readUTF8(payloadPath));
+    const tags = copy.body.match(/#[\p{L}\p{M}\p{N}_]+/gu) || [];
+    const deadline = Date.now() + tags.reduce((ms, tag) => ms + 10000 + Array.from(tag).length * 5000, 300000);
+    while (Date.now() < deadline) {
         const result = JSON.parse(evaluate("return JSON.stringify({state:window[key]?.state, message:window[key]?.message, notes:window[key]?.notes, warnings:window[key]?.warnings})"));
         if (result.state === "done") {
-            const status = fillSchedule(JSON.parse(readUTF8(payloadPath)).schedule);
+            const status = fillSchedule(copy.schedule);
             return [status, ...(result.notes || []).map(note => "TOPIC " + note),
                 ...(result.warnings || []).map(note => "TOPIC 已跳过 " + note)].join("\n");
         }

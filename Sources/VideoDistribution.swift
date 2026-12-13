@@ -364,6 +364,7 @@ struct VideoDraft: Encodable, Sendable {
         var draft = self
         draft.schedule = schedule
         try JSONEncoder().encode(draft).write(to: payload, options: .atomic)
+        let timeout = PublicationTopics.searchTimeout(base: 1_200, names: draft.topics ?? [])
         let stopFile = scratch.appendingPathComponent("stop")
         let progressFile = scratch.appendingPathComponent("stop.progress")
         let monitor = Task {
@@ -381,7 +382,7 @@ struct VideoDraft: Encodable, Sendable {
             try Task.checkCancellation()
             do {
                 return try await DistributionJob.fillSafari(profile: profile, driver: driver, editor: editor, material: payload, token: token,
-                                                           timeout: 1_200, stopFile: stopFile, foregroundLock: batch?.lock, showInSafari: showInSafari)
+                                                           timeout: timeout, stopFile: stopFile, foregroundLock: batch?.lock, showInSafari: showInSafari)
             } catch is SafariProfileWindowMissing {
                 try Task.checkCancellation()
                 if let batch { try await batch.openProfile(profile) }
@@ -389,7 +390,7 @@ struct VideoDraft: Encodable, Sendable {
                 try Task.checkCancellation()
                 do {
                     return try await DistributionJob.fillSafari(profile: profile, driver: driver, editor: editor, material: payload, token: token,
-                                                               opened: true, timeout: 1_200, stopFile: stopFile, foregroundLock: batch?.lock, showInSafari: showInSafari)
+                                                               opened: true, timeout: timeout, stopFile: stopFile, foregroundLock: batch?.lock, showInSafari: showInSafari)
                 } catch is SafariProfileWindowMissing {
                     throw DistributionError.message("未找到 " + profile.displayName + " 的 Safari 窗口，请打开对应账号窗口后重试。")
                 }

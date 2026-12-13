@@ -1,7 +1,6 @@
 const topicMatching = (() => {
     const name = value => (value || "").trim().replace(/^[#＃][ \t]*/, "");
     const searchName = value => name(value).replace(/[A-ZＡ-Ｚ]/g, letter => letter.toLowerCase());
-    const hasChinese = value => /\p{Script=Han}/u.test(value);
     const folded = value => name(value).normalize("NFC")
         .replace(/[\u00ad\u200b-\u200f\u202a-\u202e\u2060\ufeff]/g, "")
         .replace(/[Ａ-Ｚａ-ｚ０-９＿]/g, char => String.fromCharCode(char.charCodeAt(0) - 0xfee0))
@@ -19,26 +18,21 @@ const topicMatching = (() => {
             short.slice(index + 2) === long.slice(index + 2);
     }
 
-    function tier(requested, actual, joinedSuffix = false, containedQuery = false) {
-        if (name(requested) === name(actual)) return 0;
-        const left = folded(requested), right = folded(actual);
-        if (!left || !right) return Infinity;
-        if (left === right) return 1;
-        // Facebook suggests compound hashtags without a separator or a length limit.
-        if (containedQuery && right.includes(left)) return 2;
-        const latin = /^[a-z][a-z0-9_]*$/.test(left);
-        const expansion = right.startsWith(left) && (latin
-            ? (left.length >= 4 && /^(?:[_ -][\p{L}\p{N}_]|\p{Script=Han})/u.test(right.slice(left.length))) ||
-                (joinedSuffix && left.length >= 9 && /^[a-z]{2,6}$/.test(right.slice(left.length)))
-            : Array.from(left).length >= 3 && Array.from(right).length - Array.from(left).length <= 6);
-        return oneEnglishEdit(left, right) || expansion ? 2 : Infinity;
+    function tier(requested, actual, query = requested) {
+        const original = folded(requested), candidate = folded(actual), key = folded(query);
+        if (!original || !candidate || !key) return Infinity;
+        if (original === candidate) return name(requested) === name(actual) ? 0 : 1;
+        // An extended or compound suggestion belongs to the current lookup.
+        // An exact match for a shortened key is still a replacement.
+        if (candidate.includes(key) || (key === original && oneEnglishEdit(original, candidate))) return 2;
+        return Infinity;
     }
 
     function popularity(text, topic = "") {
         let clean = String(text || "").trim().replace(/^[#＃][ \t]*/, "");
         if (topic && clean.startsWith(topic)) clean = clean.slice(topic.length).trim();
         clean = clean.replace(/[,，]/g, "");
-        const match = clean.match(/(?:^|[^\p{L}\p{N}.])(\d+(?:\.\d+)?)\s*(万亿|[万萬亿億WwKkMmBb])?\s*\+?\s*(播放(?:量)?|浏览(?:量)?|瀏覽(?:量)?|阅读(?:量)?|閱覽(?:量)?|观看(?:次数)?|觀看(?:次數)?|views?|plays?|次播放|次浏览|次观看|投稿|作品|笔记|篇笔记|个作品|人参与|posts?|videos?|uses?)/iu);
+        const match = clean.match(/(?:^|[^\p{L}\p{N}.])(\d+(?:\.\d+)?)\s*(万亿|[万萬亿億WwKkMmBb])?\s*\+?\s*(播放(?:量)?|浏览(?:量)?|瀏覽(?:量)?|阅读(?:量)?|閱覽(?:量)?|观看(?:次数)?|觀看(?:次數)?|views?|plays?|次播放|次浏览|次观看|投稿|作品|笔记|篇笔记|个作品|人参与|个视频|视频|支影片|篇帖子|帖子|則貼文|条推文|posts?|videos?|uses?)/iu);
         if (!match) return null;
         const units = {"万亿": 1e12, 万: 1e4, 萬: 1e4, 亿: 1e8, 億: 1e8, w: 1e4, k: 1e3, m: 1e6, b: 1e9};
         const value = Number(match[1]) * (units[match[2]?.toLowerCase()] || 1);
@@ -47,22 +41,21 @@ const topicMatching = (() => {
         return {value, views, label: match[0].trim().replace(/^[^\d]+/, "")};
     }
 
-    function nextDomesticQuery(requested, current) {
-        const original = name(requested);
-        const query = name(current);
+    const segmenter = typeof Intl.Segmenter === "function"
+        ? new Intl.Segmenter(undefined, {granularity: "grapheme"}) : null;
+    function nextQuery(requested, current) {
+        const original = name(requested), query = name(current);
+        if (!query) return null;
         if (query !== original && query === searchName(original)) return original;
-        if (!hasChinese(original)) return null;
-        const shortened = Array.from(query).slice(0, -1).join("");
-        return hasChinese(shortened) ? shortened : null;
+        const chars = segmenter ? Array.from(segmenter.segment(query), item => item.segment) : Array.from(query);
+        return chars.slice(0, -1).join("") || null;
     }
 
-    function choose(requested, candidates, {near = true, reserved = [], joinedSuffix = false, containedQuery = false, domestic = false} = {}) {
-        const maxTier = domestic && hasChinese(requested) ? Infinity : near ? 2 : 1;
+    function choose(requested, candidates, {query = requested, reserved = []} = {}) {
         const used = new Set(reserved.map(folded));
         const ranked = candidates.filter(item => item.name && !item.create && !used.has(folded(item.name)))
-            .map(item => ({...item, tier: tier(requested, item.name, joinedSuffix, containedQuery),
-                count: popularity(item.metrics, item.name)}))
-            .filter(item => item.tier <= maxTier);
+            .map(item => ({...item, tier: tier(requested, item.name, query), count: popularity(item.metrics, item.name)}))
+            .filter(item => Number.isFinite(item.tier));
         const sameName = ranked.filter(item => item.tier <= 1);
         const eligible = sameName.length ? sameName : ranked;
         const views = eligible.some(item => item.count?.views);
@@ -84,16 +77,13 @@ const topicMatching = (() => {
     const xhsSearchTimeout = 4000;
     function xhsSearch(flow, requested, query, candidates, reserved, elapsed) {
         const stable = ready(flow, candidates, elapsed);
+        // A broad prefix can expose the very same stale menu that failed a
+        // longer search. Wait for a refresh, or accept the original by name.
         const original = folded(requested), key = folded(query);
-        const related = candidates.filter(item => {
-            if (!hasChinese(original)) return true;
-            const actual = folded(item.name);
-            if (actual === original) return true;
-            if (!key || !actual.includes(key)) return false;
-            // A broad prefix alone (e.g. 个人) cannot justify a different topic.
-            return original.includes(actual) || Array.from(key).length * 2 > Array.from(original).length;
-        });
-        const choice = choose(requested, related, {domestic: true, reserved});
+        const broad = Array.from(key).length * 2 <= Array.from(original).length;
+        const unchanged = broad && (!flow.previousSignature || flow.signature === flow.previousSignature);
+        const rows = unchanged ? candidates.filter(item => original.includes(folded(item.name))) : candidates;
+        const choice = choose(requested, rows, {query, reserved});
         if (stable && choice && (choice.tier <= 1 || elapsed >= 3000)) return {choice};
         if (elapsed >= xhsSearchTimeout) return {choice: null};
         return null;
@@ -161,5 +151,5 @@ const topicMatching = (() => {
         return lists.flatMap(list => [...(list?.querySelectorAll('[role="option"]') || [])]);
     }
 
-    return {name, searchName, nextDomesticQuery, folded, tier, choose, ready, xhsSearch, xhsSearchTimeout, receipt, popularity, candidates, linkedOptions, isCreate, offersCreation, skipped, limitNotice};
+    return {name, searchName, nextQuery, folded, tier, choose, ready, xhsSearch, xhsSearchTimeout, receipt, popularity, candidates, linkedOptions, isCreate, offersCreation, skipped, limitNotice};
 })();

@@ -86,7 +86,10 @@ extension DistributionJob {
     }
 
     func safariDraft(_ platform: DraftPlatform = .xiaohongshu) throws -> String {
-        let post = try self.post(for: platform)
+        try safariDraft(platform, post: self.post(for: platform))
+    }
+
+    private func safariDraft(_ platform: DraftPlatform, post: Copy.Post) throws -> String {
         guard platform == .x || !post.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               !post.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw DistributionError.message("请先生成对应平台的标题和正文。")
@@ -201,7 +204,9 @@ extension DistributionJob {
                            attempt: UUID? = nil, schedule: DistributionSchedule? = nil) async throws -> SafariDraftResult? {
         let profiles = target.profiles
         guard !profiles.isEmpty else { return nil }
-        let payload = try safariDraft(platform)
+        let post = try self.post(for: platform)
+        let payload = try safariDraft(platform, post: post)
+        let timeout = PublicationTopics.searchTimeout(base: 420, names: PublicationTopics.hashtagNames(in: post.body))
         let digest = draftID(payload)
         let token = attempt.map { Self.safariDraftToken(digest, attempt: $0) } ?? digest
         let pending = profiles.filter { attempt != nil || receivedDraftToken(digest, for: $0, platform: platform) == nil }
@@ -227,11 +232,11 @@ extension DistributionJob {
         for profile in pending {
             do {
                 do {
-                    result = try await Self.fillSafari(profile: profile, driver: driver, editor: editor, material: material, token: token)
+                    result = try await Self.fillSafari(profile: profile, driver: driver, editor: editor, material: material, token: token, timeout: timeout)
                 } catch is SafariProfileWindowMissing {
                     try await SafariProfileWindow.open(profile)
                     do {
-                        result = try await Self.fillSafari(profile: profile, driver: driver, editor: editor, material: material, token: token, opened: true)
+                        result = try await Self.fillSafari(profile: profile, driver: driver, editor: editor, material: material, token: token, opened: true, timeout: timeout)
                     } catch is SafariProfileWindowMissing {
                         throw DistributionError.message("Safari 已收到开窗请求，但尚未确认 " + profile.rawValue + " 的窗口，请检查后重试")
                     }

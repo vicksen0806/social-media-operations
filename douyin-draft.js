@@ -131,7 +131,7 @@ function prepare([payloadPath, editorPath, token, profile]) {
     const matcher = readFile(editorPath.replace(/[^/]+$/, "topic-matching.js"));
     const text=JSON.stringify({title:payload.title,body:payload.body,count:payload.images?.length ?? 2});
     const tailTopics = payload.body.match(/(?:^|\s)((?:#[^#\s]+\s*)+)$/u)?.[1].trim().split(/\s+/) || [];
-    const topicSearchTime = tailTopics.reduce((time, tag) => time + (/\p{Script=Han}/u.test(tag) ? Array.from(tag).length * 5 : 0), 45);
+    const topicSearchTime = tailTopics.reduce((time, tag) => time + 10 + Array.from(tag).length * 5, 45);
     // The upload form and editor share a document during the site's SPA transition.
     // Only this document may resume an interrupted fill. A manually opened tab is read-only.
     const canResume = startedUpload || evaluate("return window.__cwDyUpload===token && history.state?.contentWorkflowDouyin!==token");

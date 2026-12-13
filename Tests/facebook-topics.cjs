@@ -70,11 +70,10 @@ test("Facebook prefers a case-insensitive exact match without reporting a replac
     assert.deepEqual(search([...menu, ["SmallBusiness", "10"]]), {clicked: "SmallBusiness", note: undefined});
 });
 
-test("reserved, create-only and stale suggestions are excluded, other platforms keep their rules", () => {
+test("reserved, create-only and stale suggestions are excluded, compound tags are shared across pickers", () => {
     const rows = [{name: "previousquery", metrics: "2B posts"}, {name: "smallbusiness", create: true},
         {name: top, metrics: "4.7M posts"}, {name: "supportsmallbusiness", metrics: "2M posts"}];
-    assert.equal(topicMatching.choose("smallbusiness", rows, {containedQuery: true, reserved: [top.toUpperCase()]}).name,
+    assert.equal(topicMatching.choose("smallbusiness", rows, {reserved: [top.toUpperCase()]}).name,
         "supportsmallbusiness");
-    assert.equal(topicMatching.choose("smallbusiness", rows), undefined);
-    assert.equal(topicMatching.choose("smallbusiness", rows, {joinedSuffix: true}), undefined);
+    assert.equal(topicMatching.choose("smallbusiness", rows).name, top);
 });

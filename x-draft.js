@@ -83,7 +83,8 @@ function prepare([payloadPath,editorPath,token,profile]) {
         }
         if(step("fill")!=="pending")throw Error("X 页面已有变化，请核对草稿。");
     } else if(status!=="pending"&&status!=="ready") throw Error("请核对当前 X 草稿。");
-    const end=Date.now()+90000;
+    const tags = payload.body.match(/#[\p{L}\p{M}\p{N}_]+/gu) || [];
+    const end = Date.now() + tags.reduce((ms, tag) => ms + 10000 + Array.from(tag).length * 3500, 90000);
     while(Date.now()<end) {
         if (step("verify") === "ready") {
             const receipt = JSON.parse(evaluate("const topics=window.__cwXTopics; return JSON.stringify({notes:topics?.notes,warnings:topics?.missing});"));

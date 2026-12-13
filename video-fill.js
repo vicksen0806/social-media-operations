@@ -230,7 +230,11 @@
                 normalize(category?.textContent) === "知识" ? "available" : "wait";
         }
         const fields = window[stateKey] ||= {token};
-        const expected = draft.topics || [];
+        // Bilibili accepts custom tags via Enter. Only an explicit rejection
+        // enables the search fallback, never a slow chip render.
+        const requested = draft.topics || [];
+        const choices = fields.topicChoices ||= Object.create(null);
+        const expected = requested.map(tag => choices[tag] ? choices[tag].name : tag).filter(Boolean);
         const chips = [...box.querySelectorAll("svg.close")].map(icon => ({icon, name: normalize(icon.parentElement.textContent)}));
         const names = chips.map(chip => chip.name);
         const snapshot = JSON.stringify(names);
@@ -242,8 +246,18 @@
                 probe.icon.contains(probe.icon.ownerDocument.elementFromPoint(probe.x, probe.y)) ? "bilibili-target-verified" : "wait";
         }
         const pending = fields.bilibiliTag;
+        if (pending?.selected) {
+            const chosen = pending.selected;
+            if (!names.includes(chosen.name)) {
+                return Date.now() - pending.clickedAt < 2400 ? "wait" : "bilibili-tags-review " + JSON.stringify([pending.name]);
+            }
+            choices[pending.name] = {name: chosen.name, note: topicMatching.receipt(pending.name, chosen, "", pending.query)};
+            if (input?.value === pending.query || input?.value === chosen.name) setBilibiliInput(input, "");
+            delete fields.bilibiliTag;
+            return "wait";
+        }
         if (pending && names.includes(pending.name)) {
-            if (input?.value === pending.name) setBilibiliInput(input, "");
+            if (input?.value && (input.value === pending.name || input.value === pending.query)) setBilibiliInput(input, "");
             delete fields.bilibiliTag;
             return "wait";
         }
@@ -302,8 +316,51 @@
         const name = missing[0];
         const doc = input.ownerDocument;
         const needsReview = "bilibili-tags-review " + JSON.stringify(missing);
-        if (pending?.committedAt) {
-            return Date.now() - pending.committedAt < 2400 ? "wait" : needsReview;
+        if (pending?.committedAt != null) {
+            if (pending.name !== name || (input.value && input.value !== (pending.query || name))) return needsReview;
+            const now = Date.now();
+            if (!pending.query) {
+                const invalid = input.getAttribute("aria-invalid") === "true" || input.validity?.tooLong ||
+                    [...box.querySelectorAll('[role="alert"], .tag-error, .error-message')].some(node =>
+                        visible(node) && /不可用|无法创建|不支持|不合法|无效|过长|不能使用|格式错误|不允许/.test(node.innerText));
+                pending.rejected ||= invalid;
+                if (!pending.rejected || now - pending.committedAt < 650) {
+                    return now - pending.committedAt < 2400 ? "wait" : needsReview;
+                }
+            } else {
+                if (input.value !== pending.query) return needsReview;
+                // Stay in the tag input's own suggestions, never the campaign topic picker.
+                const options = new Set([...topicMatching.linkedOptions(input),
+                    ...box.querySelectorAll('[role="listbox"] [role="option"], .tag-suggest-item, .tag-recommend-item')]);
+                const rows = [...options].filter(node => visible(node) && enabled(node) &&
+                    !node.closest('a, [type="submit"], [class*="activity"], [class*="topic"]')).map(node => {
+                    const text = node.innerText || node.textContent || "";
+                    const label = node.querySelector(".tag-name, .name")?.textContent || text.trim().split(/\s+/)[0];
+                    return {node, name: topicMatching.name(label), metrics: text, create: topicMatching.isCreate(text)};
+                });
+                const elapsed = now - pending.at;
+                const selected = topicMatching.choose(name, rows, {query: pending.query,
+                    reserved: names.concat(requested.filter(tag => tag !== name))});
+                if (selected && topicMatching.ready(pending, rows, elapsed)) {
+                    pending.selected = selected;
+                    pending.clickedAt = now;
+                    selected.node.click();
+                    return "wait";
+                }
+                if (elapsed < 2100 || selected) return "wait";
+            }
+            const query = pending.query ? topicMatching.nextQuery(name, pending.query) : topicMatching.searchName(name);
+            if (!query) {
+                if (input.value) setBilibiliInput(input, "");
+                choices[name] = {name: null, note: "已跳过 " + name + "（B 站原标签不可用，未找到可用推荐）"};
+                delete fields.bilibiliTag;
+                return "wait";
+            }
+            input.focus();
+            if (doc.activeElement !== input) return "wait";
+            setBilibiliInput(input, query);
+            fields.bilibiliTag = {name, committedAt: pending.committedAt, query, at: now};
+            return "wait";
         }
         if (input.value && (!pending || input.value !== name)) return needsReview;
         input.focus();
@@ -691,7 +748,7 @@
         flow.createSeen ||= topicMatching.offersCreation(name, candidates);
         const xhs = !isDouyin && topicMatching.xhsSearch(search, name, flow.query, candidates, reserved, elapsed);
         if (!isDouyin && !xhs) return "topics-working";
-        const selected = isDouyin ? topicMatching.choose(name, candidates, {domestic: true, reserved}) : xhs.choice;
+        const selected = isDouyin ? topicMatching.choose(name, candidates, {query: flow.query, reserved}) : xhs.choice;
         const stable = !isDouyin || topicMatching.ready(search, candidates, elapsed);
         const fallbackReady = stable && elapsed >= 1500;
         const searchTimeout = flow.retryQuery ? 2600 : 5500;
@@ -700,8 +757,8 @@
             flow.phase = "selected";
             flow.at = Date.now();
             selected.node.click();
-        } else if (!isDouyin || (fallbackReady && flow.createSeen && !selected) || elapsed >= searchTimeout) {
-            const nextQuery = !selected && topicMatching.nextDomesticQuery(name, flow.query);
+        } else if (!isDouyin || (fallbackReady && flow.createSeen && !selected) || elapsed >= searchTimeout + (selected ? 800 : 0)) {
+            const nextQuery = !selected && topicMatching.nextQuery(name, flow.query);
             if (isDouyin) {
                 const retry = nextQuery ? "#" + nextQuery : "";
                 const target = retry && flow.query.startsWith(retry) ? retry : "";
@@ -711,9 +768,9 @@
                 return "topics-working";
             }
             if (!eraseTopicText(editor, flow.query)) throw Error("请在 Safari 核对尚未关联的话题 " + flow.query);
-            if (nextQuery || (!flow.retryQuery && !selected)) {
-                flow.retryQuery = nextQuery ? "#" + nextQuery : query;
-                delete flow.search;
+            if (nextQuery) {
+                flow.retryQuery = "#" + nextQuery;
+                flow.search = {previousSignature: search.signature};
                 flow.query = null;
                 flow.phase = "xhs-retry";
                 flow.at = Date.now();
@@ -755,7 +812,7 @@
                 return overseas.coverInput() || overseas.coverControl() ? "available" : "unavailable";
             }
             if (mode === "cover-begin") {
-                if (youtube && flow.accepted) return "finish";
+                if (flow.accepted) return "finish";
                 if (flow.applied) return "check 0";
                 if (draft.platform === "facebook" && flow.originalCover === undefined) {
                     flow.originalCover = overseas.facebookSavedCover();
@@ -799,45 +856,7 @@
                 flow.input.dispatchEvent(new Event("change", {bubbles: true}));
                 return "submitted";
             }
-            if (mode === "cover-check") {
-                if (youtube) return flow.accepted ? "accepted" : overseas.youtubeCoverCheck(flow);
-                if (draft.platform === "facebook" && flow.save && overseas.manualPost()) {
-                    const savedCover = overseas.facebookSavedCover();
-                    if (!savedCover || savedCover === flow.originalCover) return "wait";
-                    flow.accepted = true;
-                    return "accepted";
-                }
-                if (draft.platform === "tiktok" && flow.save) {
-                    const savedCover = overseas.tiktokCoverImage();
-                    if (overseas.tiktokCoverDialog() || !savedCover || savedCover === flow.originalCover) return "wait";
-                    flow.accepted = true;
-                    return "accepted";
-                }
-                const preview = overseas.coverPreview();
-                if (!flow.applied || !preview || preview === flow.before) return "wait";
-                if (flow.coverFile) {
-                    if (flow.previewUnderReview !== preview) {
-                        flow.previewUnderReview = preview;
-                        flow.previewMatches = false;
-                        overseas.coverMatches(flow.coverFile, preview).then(matches => {
-                            if (flow.previewUnderReview === preview) flow.previewMatches = matches;
-                        });
-                    }
-                    if (!flow.previewMatches) return "wait";
-                    delete flow.coverFile;
-                }
-                const save = overseas.coverConfirm();
-                if (save) {
-                    if (flow.save !== save) {
-                        flow.save = save;
-                        save.click();
-                    }
-                    return "wait";
-                }
-                if (["facebook", "tiktok"].includes(draft.platform)) return "wait";
-                flow.accepted = true;
-                return "accepted";
-            }
+            if (mode === "cover-check") return overseas.coverCheck(flow);
             if (mode === "cover-finish" && flow.accepted) {
                 flow.confirmed = true;
                 return "confirmed";
@@ -889,7 +908,9 @@
                     try {
                         const sample = item.ownerDocument.createElement("canvas");
                         sample.width = sample.height = 24;
-                        sample.getContext("2d").drawImage(item, 0, 0, 24, 24);
+                        const context = sample.getContext("2d");
+                        context.imageSmoothingQuality = "high";
+                        context.drawImage(item, 0, 0, 24, 24);
                         return sample.toDataURL();
                     } catch (_) { return ""; }
                 }
@@ -897,6 +918,11 @@
                 const image = item.ownerDocument.defaultView.getComputedStyle(item).backgroundImage;
                 return image === "none" ? "" : image;
             }).filter(Boolean).join("|");
+        };
+        // Reordering or removing old images does not prove a new preview.
+        const changedPreview = (current, previous) => {
+            const before = new Set(previous.split("|"));
+            return current.split("|").some(src => src && !before.has(src));
         };
         const biliThumbnail = () => only(find(".cover-main .cover-img, .cover-slot .cover-img").filter(visible));
         const pagePreview = item => {
@@ -930,7 +956,10 @@
             delete fields.coverFlow;
         }
         const previous = fields.coverFlow;
-        if (mode === "cover-begin" && !dialog && (previous?.biliDialogSeen || previous?.uploadedAt || previous?.saving)) {
+        // The editor may close before its saved thumbnail finishes rendering.
+        // Resume the readback rather than uploading the same file again.
+        if (mode === "cover-begin" && previous?.saving) return "finish";
+        if (mode === "cover-begin" && !dialog && (previous?.biliDialogSeen || previous?.uploadedAt)) {
             // Upload completion can replace the editor. Reopen an unconfirmed dialog in the current draft.
             delete fields.coverFlow;
         }
@@ -979,7 +1008,7 @@
             if (!dialog) {
                 const fileIndex = flow.index;
                 if (douyin && flow.awaitingNext) {
-                    if (!flow.accepted.every(item => pagePreview(item) && pagePreview(item) !== flow.original[draft.covers.indexOf(item)])) return "wait";
+                    if (!flow.accepted.every((item, i) => changedPreview(pagePreview(item), flow.original[i]))) return "wait";
                     flow.awaitingNext = false;
                 }
                 if (!bilibili && Date.now() - (openedAt.get(fileIndex) || 0) < 1500) return "wait";
@@ -1141,7 +1170,7 @@
             const next = flow.index + 1 < draft.covers.length;
             const needsCommit = !next || douyin;
             const commit = needsCommit ? (next && nextCover()) || doneButton() : null;
-            if (!current || current === flow.before || (needsCommit && (!commit || !enabled(commit)))) {
+            if (!changedPreview(current, flow.before) || (needsCommit && (!commit || !enabled(commit)))) {
                 flow.candidate = null;
                 return "wait";
             }
@@ -1178,7 +1207,7 @@
                 return "wait";
             }
             const checked = (bilibili ? draft.covers.slice(0, 1) : draft.covers)
-                .every((item, i) => pagePreview(item) && pagePreview(item) !== flow.original[i]);
+                .every((item, i) => changedPreview(pagePreview(item), flow.original[i]));
             if (dialog || !flow.saving || !checked) return "wait";
             sessionStorage.setItem(coverKey, previewReceipt());
             return "confirmed";

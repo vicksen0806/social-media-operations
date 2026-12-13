@@ -291,21 +291,22 @@
             return preview?.currentSrc || preview?.src || "";
         }
         if (platform === "youtube") return youtubeCoverSources().join("|");
-        const dialog = all(document, configuration.coverDialog).filter(visible);
         if (platform === "instagram") {
+            const dialog = unique(all(document, configuration.coverDialog).filter(visible));
+            if (!dialog) return "";
             // The Edit panel renders the selected image as a background rather than an img element.
-            const backgrounds = dialog.flatMap(node => all(node, '[style*="background-image"]')).filter(visible)
+            const backgrounds = all(dialog, '[style*="background-image"]').filter(visible)
                 .map(node => node.style.backgroundImage.match(/^url\(["']?((?:blob:|data:image\/)[^"')]+)["']?\)$/i)?.[1])
                 .filter(Boolean);
-            const images = all(document, configuration.coverPreview).filter(img => visible(img) && img.complete)
+            const images = all(dialog, configuration.coverPreview).filter(img => visible(img) && img.complete && img.naturalWidth)
                 .map(img => img.currentSrc || img.src).filter(src => /^(?:blob:|data:image\/)/i.test(src));
             return [...new Set([...backgrounds, ...images])].join("|");
         }
-        if (platform === "facebook" && facebookComposer(["edit thumbnail"])) {
-            return unique(all(document, 'img[alt="Custom uploaded thumbnail image preview"]').filter(visible))?.src || "";
-        }
-        const nodes = new Set([...all(document, configuration.coverPreview), ...dialog.flatMap(node => all(node, 'img[src^="blob:"], img[src^="data:"]'))]);
-        return [...nodes].filter(visible).map(node => node.currentSrc || node.src).filter(Boolean).join("|");
+        const editor = facebookComposer(["edit thumbnail"]);
+        if (!editor) return "";
+        const preview = unique(all(editor.root, 'img[alt="Custom uploaded thumbnail image preview"]')
+            .filter(img => visible(img) && img.complete && img.naturalWidth));
+        return preview?.currentSrc || preview?.src || "";
     }
     function youtubeCoverSources() {
         const dialog = unique(all(document, "ytcp-uploads-dialog").filter(visible));
@@ -332,24 +333,44 @@
         }
         return [...sources];
     }
-    function youtubeCoverCheck(flow) {
+    function newPreviews(preview, original) {
+        const before = new Set((original || "").split("|"));
+        return preview.split("|").filter(src => src && !before.has(src));
+    }
+    function coverCheck(flow) {
+        if (flow.accepted) return "accepted";
         if (!flow.applied || !flow.coverFile) return "unavailable";
-        const before = new Set(flow.before.split("|"));
-        const current = youtubeCoverSources().filter(src => !before.has(src));
+        const accept = () => {
+            flow.accepted = true;
+            delete flow.coverChecks;
+            delete flow.coverFile;
+            return "accepted";
+        };
+        // Save is only clicked after matching the editor preview. Wait for a new
+        // page thumbnail and for the dialog to close, even when Save is remounted.
+        if (flow.save) {
+            const saved = platform === "facebook" ? facebookSavedCover() :
+                tiktokCoverDialog() ? "" : tiktokCoverImage();
+            return newPreviews(saved, flow.originalCover).length ? accept() : "wait";
+        }
         // Each URL gets its own result. Another preview can appear while a
         // decode is in flight, or the same URL can briefly be unreadable.
-        if (!flow.reviewingPoster && all(document, "ytcp-uploads-dialog ytcp-video-visibility-select").some(visible)) {
+        if (platform === "youtube" && !flow.reviewingPoster &&
+            all(document, "ytcp-uploads-dialog ytcp-video-visibility-select").some(visible)) {
             flow.reviewingPoster = true;
             delete flow.coverChecks;
         }
         const checks = flow.coverChecks ||= new Map();
-        for (const src of current) {
+        for (const src of newPreviews(coverPreview(), flow.before)) {
             const previous = checks.get(src);
             if (previous?.matches) {
-                flow.accepted = true;
-                delete flow.coverChecks;
-                delete flow.coverFile;
-                return "accepted";
+                if (platform === "youtube" || platform === "instagram") return accept();
+                const save = coverConfirm();
+                if (save) {
+                    flow.save = true;
+                    save.click();
+                }
+                return "wait";
             }
             if (previous && (previous.pending || previous.tries >= 4 || Date.now() < previous.retryAt)) continue;
             const check = {pending: true, tries: (previous?.tries || 0) + 1};
@@ -370,7 +391,7 @@
             const expectedBytes = new Uint8Array(await file.arrayBuffer());
             for (const src of preview.split("|")) {
                 try {
-                    const response = platform === "youtube" && src.startsWith("https:")
+                    const response = src.startsWith("https:")
                         ? await fetch(src, {cache: "no-cache", signal: AbortSignal.timeout(4000)})
                         : await fetch(src);
                     if (!response.ok) continue;
@@ -388,7 +409,7 @@
             const canvas = document.createElement("canvas");
             canvas.width = canvas.height = 32;
             const context = canvas.getContext("2d", {willReadFrequently: true});
-            if (platform === "youtube") context.imageSmoothingQuality = "high";
+            context.imageSmoothingQuality = "high";
             const pixels = image => {
                 context.clearRect(0, 0, 32, 32);
                 context.drawImage(image, 0, 0, 32, 32);
@@ -437,14 +458,10 @@
             return dialog && button(dialog, ["save"], "button.header-button");
         }
         const thumbnailEditor = facebookComposer(["edit thumbnail"]);
-        if (thumbnailEditor) return button(thumbnailEditor.root, ["save"]);
-        const dialogs = all(document, configuration.coverDialog).filter(node => visible(node) &&
-            /cover|thumbnail|封面/i.test(node.querySelector('h1,h2,h3,[role="heading"]')?.innerText || node.getAttribute("aria-label") || ""));
-        const dialog = unique(dialogs);
-        return dialog && button(dialog, ["save", "apply", "done", "confirm", "保存", "应用", "完成", "确认"]);
+        return thumbnailEditor && button(thumbnailEditor.root, ["save"]);
     }
 
     return {configuration, openComposer, advance, advanceControls, manualPost, youtubeVisibility, facebookComposer, facebookPreviewReady, facebookDropTarget, instagramReviewReady, instagramIntake, dropInstagramVideo,
-        coverInput, coverControl, coverPreview, coverConfirm, coverMatches, youtubeCoverCheck, tiktokCoverDialog, tiktokCoverImage, tiktokUploadReady,
+        coverInput, coverControl, coverPreview, coverCheck, tiktokCoverDialog, tiktokCoverImage, tiktokUploadReady,
         instagramStep, facebookSavedCover};
 }
