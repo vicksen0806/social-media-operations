@@ -303,6 +303,22 @@ const captionTopics = (() => {
                     .map(tag => "#" + tag + "（平台未保留已选话题）")];
             return missing.length ? "caption-topics-review " + JSON.stringify(missing) : "caption-topics-ready";
         }
+        // A hidden composer may stop refreshing its popup. Never advance a lookup
+        // or count the time away against a click while the page is inactive.
+        const doc = editor.ownerDocument;
+        if (doc.visibilityState === "hidden" || doc.hasFocus?.() === false) {
+            flow.pausedAt ??= Date.now();
+            return "wait";
+        }
+        if (flow.pausedAt != null) {
+            const pending = flow.pending;
+            if (pending) {
+                pending.at = Date.now();
+                if (pending.selected) pending.clickedAt = pending.at;
+                delete pending.signature;
+            }
+            delete flow.pausedAt;
+        }
         const next = plan.steps[flow.index];
         if (!next) {
             const complete = flow.expected + plan.tail;
@@ -345,8 +361,8 @@ const captionTopics = (() => {
             if (!edit(editor, "", pending.query)) return "wait";
             flow.missing.push(pending.selected
                 ? "#" + next.name + "（看到候选，平台未确认选择）"
-                : !pending.sawOptions && (platform === "instagram" || platform === "youtube")
-                    ? "#" + next.name + "（平台未返回可读的话题候选）"
+                : !pending.sawOptions && pending.restarted
+                    ? "#" + next.name + "（重试并逐字搜索后仍未读到候选）"
                     : topicMatching.skipped(next.name, pending.create || pending.createSeen ? [{create:true}] : []));
             finish(pending.prefix, null);
             return "wait";
@@ -355,7 +371,27 @@ const captionTopics = (() => {
         const now = Date.now(), elapsed = now - pending.at;
         if (pending.splitQuery) {
             if (actual !== compare(pending.prefix + pending.splitQuery.partial)) {
-                return elapsed < 1300 && actual === compare(typed) ? "wait" : "caption-topics-copy-changed";
+                if (actual !== compare(typed)) return "caption-topics-copy-changed";
+                if (elapsed < 1300) return "wait";
+                // A controlled editor may restore the entire query after a
+                // deletion. Retry the hash in one edit, only on the same text.
+                if (pending.splitQuery.partial === "" && edit(editor, "#", pending.query)) {
+                    pending.splitQuery.partial = "#";
+                } else {
+                    // A second rollback leaves a valid full search, not a
+                    // confirmed selection. Resume reading its real candidates.
+                    delete pending.splitQuery;
+                }
+                pending.at = now;
+                delete pending.signature;
+                return "wait";
+            }
+            if (pending.splitQuery.partial === "") {
+                // Let the editor close the old picker before starting a new one.
+                if (!edit(editor, next.prefix === " " ? " #" : "#")) return "wait";
+                pending.splitQuery.partial = "#";
+                pending.at = now;
+                return "wait";
             }
             if (!edit(editor, pending.splitQuery.last)) return "wait";
             delete pending.splitQuery;
@@ -403,6 +439,8 @@ const captionTopics = (() => {
         const retryLastCharacter = ["instagram", "tiktok", "youtube"].includes(platform);
         const shortened = topicMatching.folded(next.name) !== topicMatching.folded(pending.query);
         const wait = shortened ? 2200 : platform === "x" ? 1750 :
+            !pending.sawOptions && pending.restarted ? 2600 :
+            !pending.sawOptions && pending.splitRetried ? 1800 :
             retryLastCharacter ? 5700 : 3600;
         if (retryLastCharacter && !shortened && !pending.splitRetried && !rows.length && elapsed >= 1700) {
             // An empty list is not an input failure. Wake the picker inside the editor without OS keystrokes.
@@ -413,8 +451,18 @@ const captionTopics = (() => {
             pending.at = now;
             return "wait";
         }
-        const lookupEnded = pending.create && stable && elapsed >= 1750 || elapsed >= wait;
+        const lookupEnded = (!candidate && topicMatching.emptyPrefixExpired(next.name, pending.query, elapsed)) ||
+            (pending.create && stable && elapsed >= 1750) || elapsed >= wait;
         if (!lookupEnded || (candidate && elapsed < wait + 800)) return "wait";
+        // A last-character edit cannot always wake a stalled picker. Restart
+        // only the current tail once, before accepting a shorter search.
+        if (!shortened && !pending.restarted && !pending.sawOptions) {
+            if (!edit(editor, "", pending.query)) return "caption-topics-copy-changed";
+            pending.restarted = true;
+            pending.splitQuery = {partial: "", last: pending.query.slice(1)};
+            pending.at = now;
+            return "wait";
+        }
         const key = topicMatching.nextQuery(next.name, pending.query);
         if (key) {
             const query = "#" + key;
@@ -424,7 +472,7 @@ const captionTopics = (() => {
                 return "caption-topics-copy-changed";
             }
             flow.pending = {prefix: pending.prefix, original: pending.original, previous: typed,
-                query, at: now, sawOptions: pending.sawOptions,
+                query, at: now, sawOptions: pending.sawOptions, restarted: pending.restarted,
                 splitRetried: pending.splitRetried, createSeen: pending.createSeen || pending.create};
             return "wait";
         }
@@ -446,7 +494,8 @@ const captionTopics = (() => {
         if (pending && actual === compare(pending.prefix + "#")) {
             const tail = remaining.slice(1).map(step => step.prefix).join("") + plan.tail;
             if (!edit(editor, tail, "#")) return "wait";
-        } else if (pending && actual === compare(pending.prefix + (pending.splitQuery?.partial ?? pending.query))) {
+        } else if (pending && pending.splitQuery?.partial !== "" &&
+            actual === compare(pending.prefix + (pending.splitQuery?.partial ?? pending.query))) {
             const tail = remaining.slice(1).map(step => step.prefix).join("") + plan.tail;
             if (!edit(editor, tail, pending.splitQuery?.partial ?? pending.query)) return "wait";
         } else if (!pending && index === 0 && actual === compare(plan.initial)) {
@@ -454,7 +503,7 @@ const captionTopics = (() => {
             if (!edit(editor, tail, remaining[0].query)) return "wait";
         } else if (actual === compare(prefix)) {
             const tail = remaining.map(step => step.prefix).join("") + plan.tail;
-            if (tail && !edit(editor, tail)) return "wait";
+            if (tail.trim() && !edit(editor, tail)) return "wait";
         } else {
             return "caption-topics-copy-changed";
         }

@@ -384,13 +384,35 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
             }, foregroundQueueTimeout, 0.25);
             checkStop();
         }
-        const readyDeadline = Date.now() + 45000;
+        let readyDeadline = Date.now() + 45000;
+        let retriedLoad = false;
         const youtubeFocusAfter = Date.now() + 5000;
         let youtubeFocused = false;
         while (!foregroundIntake && Date.now() < readyDeadline) {
             checkStop();
             checkLogin();
             status = poll("begin");
+            if (status === "instagram-load-error") {
+                const failure = "Instagram 投稿页加载失败，尚未传送视频。请稍后重试。";
+                if (!canClose || retriedLoad || draft.platform !== "instagram") throw Error(failure);
+                retriedLoad = true;
+                showStage("重新打开 Instagram 空白投稿页");
+                delay(2);
+                checkStop();
+                const retry = step(win, tab, "retry-instagram-page");
+                if (retry !== "reloading" && retry !== "instagram-load-error") continue;
+                if (retry === "instagram-load-error") {
+                    const address = tab.url();
+                    if (address !== base && address !== base.slice(0,-1)) throw Error(failure);
+                    // No marker: leave the page alone and open a fresh, marked tab.
+                    win.tabs.push(safari.Tab({url}));
+                    tab = waitFor(() => findDraft(win), 12000, 0.12);
+                    if (!tab) throw Error(failure);
+                }
+                readyDeadline = Date.now() + 45000;
+                delay(2);
+                continue;
+            }
             if (overseas && status === "open-composer") withEditor(() => poll("open-composer"));
             if (youtube && !youtubeFocused && Date.now() >= youtubeFocusAfter && !["transfer", "submitted", "ready"].includes(status)) {
                 const foregroundResult = withForeground(() => {
@@ -531,6 +553,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
         let instagramCoverChecked = false;
         let instagramFocused = false;
         let instagramPreviewFocused = false;
+        let focusRetries = 0;
         let captionTopicsChecked = false;
         let captionTopicWarning = null;
         const earlyTasks = draft.platform === "x" || overseas ? [] : [
@@ -615,7 +638,12 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                 (result === "ready" && captionPicker && draft.topics?.length && !captionTopicsChecked && !captionTopicWarning)) {
                 const applyTopics = () => {
                     try {
-                        if (addCaptionTopics() === "yield") return "yield";
+                        const action = addCaptionTopics();
+                        if (action === "inactive") {
+                            if (++focusRetries > 3) throw Error("Safari 多次失去焦点，请核对未确认的话题。");
+                            return "yield";
+                        }
+                        if (action === "yield") return "yield";
                         captionTopicsChecked = true;
                     } catch (error) {
                         checkStop();
@@ -891,13 +919,14 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                     return;
                 }
                 return typeof response === "string" && response.startsWith("caption-topics-") ? response : undefined;
-            }, readback ? 3500 : topicWorkTime, 0.25);
+            }, readback ? 3500 : topicWorkTime, readback ? 0.25 : 0.16);
         } finally {
             if (inputSource) {
                 runCaptionHelper(["--end-safari-topic-input", ...inputSource.split("\n")], {restoring: true});
             }
         }
         checkStop();
+        if (result === "caption-topics-inactive" && !readback) return "inactive";
         if (result === "caption-topics-yield") return "yield";
         if (result === "caption-topics-ready") {
             topicSkips = [];
@@ -942,7 +971,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                 topicSkips = JSON.parse(result.slice(15));
                 return;
             }
-            delay(0.25);
+            delay(0.16);
         }
         throw Error("草稿已带入，请在 Safari 核对尚未关联的话题。");
     }

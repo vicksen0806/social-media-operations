@@ -222,7 +222,10 @@
       async function findMatch(before) {
         const since = Date.now();
         timing = {previousSignature: timing.signature};
-        return waitForTopic(() => {
+        // A completed empty search must wake the loop immediately. A falsy
+        // callback alone would keep the observer waiting the full four seconds.
+        const empty = Symbol("empty");
+        const match = await waitForTopic(() => {
           if (confirmedInEditor()) return true;
           if (!editor.textContent.endsWith(activeQuery)) throw new Error("正文已变化，已暂停添加话题。");
           const options = topicOptions();
@@ -235,8 +238,9 @@
           const result = matcher.xhsSearch(timing, tag, activeQuery, options, reserved, Date.now() - since);
           if (!result) return false;
           selected = result.choice;
-          return selected?.item;
+          return selected ? selected.item : empty;
         }, matcher ? matcher.xhsSearchTimeout : (offer ? 800 : 4800));
+        return match === empty ? null : match;
       }
       let match = await findMatch(priorNames);
       while (!match) {

@@ -70,3 +70,15 @@ test("related alternatives still use views and report replacements", () => {
     assert.match(matcher.receipt("网页搭建", match), /网页搭建 → #网页搭建教程（20万浏览）/);
     assert.equal(complete("网页搭建", "网页搭建", []), null);
 });
+
+test("an empty shorter prefix ends promptly, an available suggestion still gets time to settle",()=>{
+    const empty=search("个人网站","个人网");
+    assert.equal(empty(0,[]),null);
+    assert.equal(empty(500,[]).choice,null);
+    const delayed=search("个人网站","个人网");
+    assert.equal(delayed(0,[]),null);
+    assert.equal(delayed(500,[row("个人网店","10万")]),null);
+    const refreshed=[row("个人网店","10万"),row("个人网站","1万")];
+    assert.equal(delayed(1000,refreshed),null);
+    assert.equal(delayed(1300,refreshed).choice.name,"个人网站");
+});

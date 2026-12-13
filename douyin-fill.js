@@ -118,7 +118,8 @@
             state.choices[state.index] = "#" + selected.name;
             selected.node.click();
             advance("selected");
-        } else if (waited(selected ? 3800 : 3000) || (waited(1500) && state.createSeen && !selected)) {
+        } else if (waited(selected ? 3800 : 3000) || (!selected &&
+            (topicMatching.emptyPrefixExpired(tag, state.query, Date.now()-state.at) || (waited(1500) && state.createSeen)))) {
             if (!clearProbe(state.query)) throw Error("请在 Safari 清除未关联的话题 " + state.query + "。");
             const nextQuery = !selected && topicMatching.nextQuery(tag, state.query);
             if (nextQuery) {

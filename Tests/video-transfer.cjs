@@ -195,3 +195,59 @@ test("a slow shared picker yields only between completed topic selections",()=>{
     assert.deepEqual(flow.used,["one"]);
     assert.equal(flow.expected,"text #one");
 });
+
+test("Instagram recognizes its empty load error even after losing the marker, never an occupied draft",()=>{
+    const {step,context,window,stateKey}=composer("instagram");
+    const doc=context.document;
+    doc.title="Page couldn't load • Instagram";
+    doc.body={innerText:"Something went wrong. There's an issue and the page could not be loaded."};
+    doc.querySelector=()=>null;
+    assert.notEqual(step("begin"),"instagram-load-error");
+    delete window[stateKey];
+    context.sessionStorage.getItem=()=>null;
+    assert.equal(step("begin"),"instagram-load-error");
+    let reloads=0;
+    context.location.reload=()=>reloads++;
+    assert.equal(step("retry-instagram-page"),"reloading");
+    assert.equal(reloads,1);
+    context.location.hash="";
+    assert.equal(step("begin"),"instagram-load-error");
+    assert.equal(step("retry-instagram-page"),"instagram-load-error");
+    assert.equal(reloads,1);
+    doc.querySelector=()=>({});
+    assert.equal(step("begin"),"wait");
+    doc.querySelector=()=>null;
+    context.location.hash="#studio-video-"+"b".repeat(64);
+    assert.equal(step("begin"),"wait");
+    context.location.hash="";
+    doc.title="Instagram";
+    assert.equal(step("begin"),"wait");
+});
+
+test("an inactive Safari picker releases the lock, then resumes without shortening or duplicating",()=>{
+    const {receive,step,context,caption,window,stateKey}=composer();
+    receive(bytes);
+    assert.equal(step("upload"),"submitted");
+    vm.runInContext(source("topic-matching.js")+"\n"+source("caption-topics.js"),context);
+    context.draft.body="text #one #two";
+    context.draft.topics=["one","two"];
+    const flow=window[stateKey].captionTopicFlow={expected:"text",index:0,
+        pending:{prefix:"text ",original:"text #one",query:"#one",at:Date.now()-9000}};
+    caption.value="text #one";
+    caption.ownerDocument=context.document;
+    caption.matches=()=>false;
+    caption.closest=()=>null;
+    caption.getAttribute=()=>null;
+    caption.querySelectorAll=()=>[];
+    context.document.visibilityState="hidden";
+    assert.equal(step("caption-topics"),"wait");
+    flow.pausedAt-=2000;
+    assert.equal(step("caption-topics"),"caption-topics-inactive");
+    assert.equal(step("verify-passive"),"caption-topics-editable");
+    context.document.visibilityState="visible";
+    assert.equal(step("caption-topics"),"wait");
+    assert.equal(flow.pausedAt,undefined);
+    assert.equal(flow.pending.query,"#one");
+    assert.equal(flow.pending.splitQuery,undefined);
+    assert.equal(caption.value,"text #one");
+});

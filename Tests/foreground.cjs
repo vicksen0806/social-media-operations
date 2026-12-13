@@ -38,6 +38,16 @@ const safari = {
     doJavaScript(code, {in: tab}) {
         const mode = code.includes('transfer.receive') ? 'chunk' : code.match(/,mode="([^"]+)"/)?.[1];
         if (!mode) return true;
+        if (mode === 'retry-instagram-page') { port.reloads++; return 'reloading'; }
+        if (mode === 'begin' && port.loadErrors > 0) {
+            port.loadErrors--;
+            return 'instagram-load-error';
+        }
+        if (mode === 'verify-passive' && port.lostFocus > 0) return 'caption-topics-editable';
+        if (mode === 'caption-topics' && port.lostFocus > 0) {
+            port.lostFocus--;
+            return 'caption-topics-inactive';
+        }
         events.push([mode, tab.url(), tab === activeTab]);
         if (mode === 'probe-reusable' || mode === 'probe') return 'other';
         if (mode === 'begin') return 'transfer';
@@ -154,3 +164,19 @@ assert.equal(retried.filter(m=>m==='cover-upload').length,1);
 assert.equal(retried.filter(m=>m==='upload').length,1);
 assert.ok(retried.indexOf('cover-upload')<retried.indexOf('youtube-publish-screen'));
 assert.equal(activeTab,primary);
+
+port.reloads = 0;
+port.loadErrors = 1;
+port.lostFocus = 1;
+const recoverStart = events.length;
+assert.equal(run('instagram','background','5'), 'READY');
+const recovered = events.slice(recoverStart);
+assert.equal(port.reloads, 1);
+assert.equal(recovered.filter(([mode])=>mode==='upload').length,1);
+assert.equal(port.lostFocus,0);
+assert.equal(activeTab,primary);
+port.loadErrors = 10;
+const persistentStart = events.length;
+assert.match(run('instagram','background','6'), /Instagram 投稿页加载失败/);
+assert.equal(port.reloads,2);
+assert.equal(events.slice(persistentStart).some(([m])=>m==='upload'),false);

@@ -15,6 +15,20 @@
         ? new URLSearchParams(location.search).get("studio_video_draft") === token
         : location.hash === marker);
     if (mode === "probe") return owned ? "owned" : "other";
+    // Instagram can strip the fragment on its error page. Report this before
+    // the ownership check, but never edit a page that lost its draft marker.
+    if ((mode === "begin" || mode === "retry-instagram-page") && draft.platform === "instagram" && !saved &&
+        (!location.hash || location.hash === marker) &&
+        /^page couldn[’']t load\s*•\s*instagram$/i.test(document.title?.trim() || "") &&
+        /the page could not be loaded/i.test(document.body?.innerText || "") &&
+        !document.querySelector('[role="dialog"], [contenteditable="true"], input[type="file"], textarea') &&
+        !window[stateKey]?.submittedAt && !window[stateKey]?.receive) {
+        if (mode === "retry-instagram-page" && owned) {
+            location.reload();
+            return "reloading";
+        }
+        return "instagram-load-error";
+    }
     if (!owned) return "wait";
     const visible = node => node.getClientRects().length > 0;
     const normalize = text => (text || "").replace(/[\u200b\ufeff]/g, "").replace(/\s+/g, " ").trim();
@@ -351,7 +365,7 @@
                     selected.node.click();
                     return "wait";
                 }
-                if (elapsed < 2100 || selected) return "wait";
+                if (selected || (elapsed < 2100 && !topicMatching.emptyPrefixExpired(name, pending.query, elapsed))) return "wait";
             }
             const query = pending.query ? topicMatching.nextQuery(name, pending.query) : topicMatching.searchName(name);
             if (!query) {
@@ -688,7 +702,7 @@
             return "topics-working";
         }
         if (flow.phase === "xhs-retry") {
-            if (Date.now() - flow.at < 450) return "topics-working";
+            if (Date.now() - flow.at < 120) return "topics-working";
             focus();
             if (!insert("#")) throw Error("小红书未打开话题搜索。");
             flow.query = "#";
@@ -761,7 +775,8 @@
             flow.phase = "selected";
             flow.at = Date.now();
             selected.node.click();
-        } else if (!isDouyin || (fallbackReady && flow.createSeen && !selected) || elapsed >= searchTimeout + (selected ? 800 : 0)) {
+        } else if (!isDouyin || (!selected && (topicMatching.emptyPrefixExpired(name, flow.query, elapsed) ||
+            (fallbackReady && flow.createSeen))) || elapsed >= searchTimeout + (selected ? 800 : 0)) {
             const nextQuery = !selected && topicMatching.nextQuery(name, flow.query);
             if (isDouyin) {
                 const retry = nextQuery ? "#" + nextQuery : "";
@@ -1367,6 +1382,11 @@
         const before = flow.index || 0;
         const status = captionTopics.step(editor, captionPlan, flow, current, {platform: draft.platform, visible, enabled,
             nativeTyping: draft.platform === "tiktok"});
+        // Relinquish the shared foreground lock instead of keeping other
+        // uploads waiting while this Safari tab is no longer active.
+        if (mode === "caption-topics" && flow.pausedAt != null && Date.now() - flow.pausedAt >= 1800) {
+            return "caption-topics-inactive";
+        }
         if (mode === "caption-topics" && status === "wait" && flow.index > before && !flow.pending &&
             flow.index < captionPlan.steps.length && chunk === "yield-between-topics") return "caption-topics-yield";
         return status;
@@ -1445,6 +1465,10 @@
     const bodyToWrite = (overseas ? captionPlan?.lead : captionPlan?.initial) ?? draft.body;
     const expectedBody = comparableBody(bodyToWrite);
     const captionFlow = fields.captionTopicFlow;
+    if (verifyPassively && captionPlan && captionFlow?.pausedAt != null && !captionFlow.complete) {
+        // A partial query is checked against the exact saved tail in step().
+        return "caption-topics-editable";
+    }
     const matchesBody = text => text === expectedBody || (captionPlan && (
         text === comparableBody(draft.body) ||
         (captionFlow?.expected !== undefined && text === comparableBody(captionFlow.expected)) ||

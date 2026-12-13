@@ -120,3 +120,131 @@ test("interrupted search preserves previous tags and distinguishes unattempted t
     assert.match(flow.missing[1],/^#three.*尚未搜索/);
     assert.doesNotMatch(flow.missing.join(""),/未找到/);
 });
+
+function replayPicker(tags, platform="instagram", change=()=>{}) {
+    const body="Intro "+tags.map(tag=>"#"+tag).join(" ");
+    const plan=captionTopics.plan(body,tags,false,true);
+    const flow={}, clicked=[], edits=[], unlocked=new Set(), restarts=[];
+    let rows=[], focused=true;
+    const doc={hasFocus:()=>focused,visibilityState:"visible",execCommand:()=>false,
+        defaultView:{MouseEvent:class{},Event:class{}}, createTreeWalker:()=>({nextNode:()=>false}),
+        querySelectorAll:selector=>selector==="*"?[]:rows};
+    const editor={ownerDocument:doc,value:"Intro",focus(){doc.activeElement=this},blur(){doc.activeElement=null},
+        matches:()=>platform==="tiktok",closest:()=>null,getAttribute:()=>null,
+        querySelectorAll:()=>clicked.map(tag=>({textContent:"#"+tag})),
+        setSelectionRange(start,end){this.selectionStart=start;this.selectionEnd=end},
+        setRangeText(value,start,end){this.value=this.value.slice(0,start)+value+this.value.slice(end)},
+        dispatchEvent(){edits.push(this.value)}};
+    const blocked=new Set(["webdesigninspo","aiagent","minimaldesign","never"]);
+    for(now=0;now<180000;now+=300) {
+        const tag=tags[flow.index], value=editor.value;
+        if(value.endsWith(" #") && edits.at(-2)?.endsWith(" ") && !unlocked.has(tag)){
+            unlocked.add(tag);
+        }
+        if(value.endsWith(" #") && edits.at(-2)?.endsWith(" ") && edits.at(-1)!==edits.at(-2))restarts.push(tag);
+        change({flow,editor,doc,focus:v=>{focused=v},edits});
+        rows=tag && tag!=="never" && (!blocked.has(tag)||unlocked.has(tag)) && value.endsWith(" #"+tag)
+            && !flow.pending?.selected ? [{
+            innerText:"#"+tag+"\n42K posts",localName:"div",matches:()=>true,querySelectorAll:()=>[],
+            isConnected:true,dispatchEvent(){},click(){clicked.push(tag);rows=[]}
+        }] : [];
+        const status=captionTopics.step(editor,plan,flow,editor.value,{platform,visible:()=>true,enabled:()=>true});
+        if(status!=="wait")return {status,flow,clicked,restarts,edits,value:editor.value.trim(),body};
+    }
+    assert.fail("unbounded picker retry");
+}
+
+test("Instagram restarts only the three unresponsive lookups and confirms all seven in order",()=>{
+    const tags="portfoliowebsite webdesigninspo aiagent creatorportfolio minimaldesign retrodesktop webdesigntrends".split(" ");
+    const result=replayPicker(tags);
+    assert.equal(result.status,"caption-topics-ready");
+    assert.deepEqual(result.clicked,tags);
+    assert.equal(result.value,result.body);
+    assert.deepEqual(result.restarts,["webdesigninspo","aiagent","minimaldesign"]);
+});
+for(const site of ["instagram","tiktok","youtube","facebook","x"]) {
+    test(site+" retries one empty lookup before shortening and never leaves a bare hash",()=>{
+        const result=replayPicker(["one","aiagent","never","three"],site);
+        assert.deepEqual(result.restarts,["aiagent","never"]);
+        assert.deepEqual(result.clicked,["one","aiagent","three"]);
+        assert.equal(result.value,"Intro #one #aiagent #three");
+        assert.equal(result.flow.missing.length,1);
+        assert.match(result.flow.missing[0],/^#never/);
+        assert.ok(result.edits.includes("Intro #one #aiagent #n"));
+    });
+}
+test("do not spend picker time or click candidates on a hidden or unfocused page",()=>{
+    const result=replayPicker(["one"],"instagram",({doc,focus,edits})=>{
+        doc.visibilityState=now>=300 && now<9000?"hidden":"visible";
+        focus(now<9000 || now>=18000);
+        if(now>=300 && now<=18000)assert.deepEqual(edits,["Intro #one"]);
+    });
+    assert.ok(now>=18600);
+    assert.equal(result.status,"caption-topics-ready");
+    assert.deepEqual(result.clicked,["one"]);
+});
+test("stop if the user edits the caption after restarting a query",()=>{
+    const result=replayPicker(["one","aiagent"],"instagram",({editor})=>{
+        if(editor.value==="Intro #one #")editor.value="Intro #one my edit";
+    });
+    assert.equal(result.status,"caption-topics-copy-changed");
+    assert.equal(result.value,"Intro #one my edit");
+    assert.deepEqual(result.clicked,["one"]);
+});
+
+test("cancel after removing a stalled query does not backspace into the previous topic",()=>{
+    const plan=captionTopics.plan("Intro #one #two",["one","two"],false,true);
+    const flow={expected:"Intro #one",index:1,used:["one"],pending:{prefix:"Intro #one ",query:"#two",
+        splitQuery:{partial:"",last:"two"}}};
+    const editor={ownerDocument:{execCommand:()=>assert.fail("no deletion needed")},value:"Intro #one ",
+        setSelectionRange(){},focus(){this.ownerDocument.activeElement=this},blur(){}};
+    assert.equal(captionTopics.restore(editor,plan,flow,editor.value),"wait");
+    assert.equal(flow.complete,true);
+    assert.equal(flow.expected.trim(),"Intro #one");
+    assert.deepEqual(flow.used,["one"]);
+});
+
+test("a controlled editor that restores the entire query is retried without duplicating the body",()=>{
+    const result=replayPicker(["one","aiagent","three"],"tiktok",({editor,flow})=>{
+        if(flow.pending?.splitQuery?.partial==="")editor.value="Intro #one #aiagent";
+    });
+    assert.equal(result.status,"caption-topics-ready");
+    assert.deepEqual(result.clicked,["one","aiagent","three"]);
+    assert.equal(result.value,result.body);
+});
+test("a restored query with a changed lead remains untouched",()=>{
+    const result=replayPicker(["one","aiagent"],"tiktok",({editor,flow})=>{
+        if(flow.pending?.splitQuery?.partial==="")editor.value="User edit #one #aiagent";
+    });
+    assert.equal(result.status,"caption-topics-copy-changed");
+    assert.equal(result.value,"User edit #one #aiagent");
+});
+
+test("empty intermediate prefixes advance quickly, then keep a late, changing recommendation list",()=>{
+    const times=new Map();
+    const result=run("youtube",original,key=>{
+        if(!times.has(key))times.set(key,now);
+        if(key!=="retrodes")return [];
+        const elapsed=now-times.get(key);
+        if(elapsed<300)return [];
+        const rows=[["retrodesktops","9K views"]];
+        if(elapsed>=900)rows.push(["retrodesign","6.6M views"]);
+        return rows;
+    });
+    assert.equal(result.status,"caption-topics-ready");
+    assert.deepEqual(result.clicks,["retrodesign"]);
+    const ticks=Array.from(times.values());
+    assert.equal(ticks.length,11);
+    assert.ok(ticks[1]-ticks[0]>3000,"do not rush the original spelling");
+    for(let i=2;i<ticks.length;i++)assert.ok(ticks[i]-ticks[i-1]<=600,"slow deletion after step "+i);
+    assert.equal(result.text,"Text #retrodesign");
+});
+
+test("a single remaining character gets extra time and an empty full spelling is retried first",()=>{
+    assert.equal(topicMatching.emptyPrefixExpired("AI站","#ai站",3000),false);
+    assert.equal(topicMatching.emptyPrefixExpired("AI站","#AI站",3000),false);
+    assert.equal(topicMatching.emptyPrefixExpired("AI站","#AI",479),false);
+    assert.equal(topicMatching.emptyPrefixExpired("AI站","#AI",480),true);
+    assert.equal(topicMatching.emptyPrefixExpired("AI站","#A",480),false);
+    assert.equal(topicMatching.emptyPrefixExpired("AI站","#A",1000),true);
+});

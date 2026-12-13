@@ -51,6 +51,13 @@ const topicMatching = (() => {
         return chars.slice(0, -1).join("") || null;
     }
 
+    // Shorten fast only after the full spelling has had its normal search
+    // budget. Never use this deadline for an existing, still settling choice.
+    function emptyPrefixExpired(requested, query, elapsed) {
+        if (folded(requested) === folded(query)) return false;
+        return elapsed >= (nextQuery(requested, query) ? 480 : 1000);
+    }
+
     function choose(requested, candidates, {query = requested, reserved = []} = {}) {
         const used = new Set(reserved.map(folded));
         const ranked = candidates.filter(item => item.name && !item.create && !used.has(folded(item.name)))
@@ -85,7 +92,9 @@ const topicMatching = (() => {
         const rows = unchanged ? candidates.filter(item => original.includes(folded(item.name))) : candidates;
         const choice = choose(requested, rows, {query, reserved});
         if (stable && choice && (choice.tier <= 1 || elapsed >= 3000)) return {choice};
-        if (elapsed >= xhsSearchTimeout) return {choice: null};
+        if (elapsed >= xhsSearchTimeout || (!choice && emptyPrefixExpired(requested, query, elapsed))) {
+            return {choice: null};
+        }
         return null;
     }
 
@@ -151,5 +160,5 @@ const topicMatching = (() => {
         return lists.flatMap(list => [...(list?.querySelectorAll('[role="option"]') || [])]);
     }
 
-    return {name, searchName, nextQuery, folded, tier, choose, ready, xhsSearch, xhsSearchTimeout, receipt, popularity, candidates, linkedOptions, isCreate, offersCreation, skipped, limitNotice};
+    return {name, searchName, nextQuery, emptyPrefixExpired, folded, tier, choose, ready, xhsSearch, xhsSearchTimeout, receipt, popularity, candidates, linkedOptions, isCreate, offersCreation, skipped, limitNotice};
 })();
