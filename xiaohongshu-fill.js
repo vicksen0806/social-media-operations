@@ -239,7 +239,7 @@
           if (!result) return false;
           selected = result.choice;
           return selected ? selected.item : empty;
-        }, matcher ? matcher.xhsSearchTimeout : (offer ? 800 : 4800));
+        }, matcher ? matcher.xhsSearchDeadline : (offer ? 800 : 4800));
         return match === empty ? null : match;
       }
       let match = await findMatch(priorNames);

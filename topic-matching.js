@@ -85,22 +85,37 @@ const topicMatching = (() => {
         return elapsed >= minimum && Date.now() - flow.stableAt >= 250;
     }
 
-    // Xiaohongshu may keep suggestions for the previous input on screen.
-    // Give the full query time to resolve before considering any substitute.
+    // A blank menu during debounce is not a negative response. A late row
+    // gets a bounded grace period to settle, never a click on a cached node.
     const xhsSearchTimeout = 4000;
+    const xhsSearchDeadline = xhsSearchTimeout + 600;
     function xhsSearch(flow, requested, query, candidates, reserved, elapsed) {
         const stable = ready(flow, candidates, elapsed);
-        // A broad prefix can expose the very same stale menu that failed a
-        // longer search. Wait for a refresh, or accept the original by name.
         const original = folded(requested), key = folded(query);
-        const broad = Array.from(key).length * 2 <= Array.from(original).length;
+        const shortened = original !== key;
+        const chars = Array.from(original);
+        const broad = Array.from(key).length * 2 <= chars.length;
         const unchanged = broad && (!flow.previousSignature || flow.signature === flow.previousSignature);
-        const rows = unchanged ? candidates.filter(item => original.includes(folded(item.name))) : candidates;
+        // A single Han character shared with a multi-character tag is not
+        // enough evidence, even when the platform returns a fresh popular row.
+        const weak = shortened && /^\p{Script=Han}$/u.test(key);
+        const stem = chars.slice(0, 2).join("");
+        const rows = candidates.filter(item => {
+            const label = folded(item.name);
+            if (weak && !label.includes(stem)) return false;
+            return !unchanged || original.includes(label);
+        });
         const choice = choose(requested, rows, {query, reserved});
-        if (stable && choice && (choice.tier <= 1 || elapsed >= 3000)) return {choice};
-        if (elapsed >= xhsSearchTimeout || (!choice && emptyPrefixExpired(requested, query, elapsed))) {
-            return {choice: null};
+        if (choice) {
+            flow.sawChoice = true;
+            if (stable && (shortened || choice.tier <= 1 || elapsed >= 3000)) return {choice};
         }
+        if (flow.sawChoice) return elapsed < xhsSearchDeadline ? null : {choice: null};
+        // Fast-path only a settled, explicit create-only response for this
+        // prefix. Empty, stale and still-changing menus need another poll.
+        const createOnly = shortened && stable && elapsed >= 1000 && candidates.length &&
+            candidates.every(item => item.create && folded(item.name) === key);
+        if (createOnly || elapsed >= xhsSearchTimeout) return {choice: null};
         return null;
     }
 
@@ -166,5 +181,5 @@ const topicMatching = (() => {
         return lists.flatMap(list => [...(list?.querySelectorAll('[role="option"]') || [])]);
     }
 
-    return {name, searchName, nextQuery, emptyPrefixExpired, folded, tier, choose, ready, xhsSearch, xhsSearchTimeout, receipt, popularity, candidates, linkedOptions, isCreate, offersCreation, skipped, limitNotice};
+    return {name, searchName, nextQuery, emptyPrefixExpired, folded, tier, choose, ready, xhsSearch, xhsSearchTimeout, xhsSearchDeadline, receipt, popularity, candidates, linkedOptions, isCreate, offersCreation, skipped, limitNotice};
 })();
