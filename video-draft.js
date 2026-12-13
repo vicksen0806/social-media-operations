@@ -385,13 +385,26 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
             checkStop();
         }
         let readyDeadline = Date.now() + 45000;
-        let retriedLoad = false;
+        let retriedLoad = false, emptySince;
         const youtubeFocusAfter = Date.now() + 5000;
         let youtubeFocused = false;
         while (!foregroundIntake && Date.now() < readyDeadline) {
             checkStop();
             checkLogin();
             status = poll("begin");
+            if (status === "tiktok-empty-page" && draft.platform === "tiktok") {
+                emptySince ??= Date.now();
+                if (Date.now() - emptySince >= 8000) {
+                    if (retriedLoad) throw Error("TikTok 投稿页仍为空白，尚未传送视频。请稍后重试。");
+                    retriedLoad = true;
+                    showStage("重新加载 TikTok 空白投稿页");
+                    if (poll("retry-empty-page") === "reloading") readyDeadline = Date.now() + 45000;
+                    emptySince = undefined;
+                }
+                delay(0.3);
+                continue;
+            }
+            emptySince = undefined;
             if (status === "instagram-load-error") {
                 const failure = "Instagram 投稿页加载失败，尚未传送视频。请稍后重试。";
                 if (!canClose || retriedLoad || draft.platform !== "instagram") throw Error(failure);
@@ -639,10 +652,8 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                 const applyTopics = () => {
                     try {
                         const action = addCaptionTopics();
-                        if (action === "inactive") {
-                            if (++focusRetries > 3) throw Error("Safari 多次失去焦点，请核对未确认的话题。");
-                            return "yield";
-                        }
+                        if (action === "inactive") return "inactive";
+                        focusRetries = 0;
                         if (action === "yield") return "yield";
                         captionTopicsChecked = true;
                     } catch (error) {
@@ -656,6 +667,12 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                 };
                 const applied = overseas ? withForeground(applyTopics, {temporary: true}) : withEditor(applyTopics);
                 if (applied === "foreground-busy") delay(0.25);
+                if (applied === "inactive") {
+                    // Leave a resumable query intact. Restore would mark every
+                    // remaining topic as skipped, despite no search failure.
+                    if (++focusRetries > 10) throw Error("Safari 持续失去焦点，已保留话题进度，请在投稿页恢复后重试。");
+                    delay(0.8);
+                }
                 if (applied === "yield") delay(0.6);
                 continue;
             }
@@ -900,6 +917,9 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
         let inputSource;
         let inputStarted = false;
         const yieldAfter = Date.now() + 8000;
+        // A previously paused page can report inactive immediately after a
+        // tab switch. Give Safari time to focus on each new lock acquisition.
+        const focusBy = Date.now() + 2000;
         const startNativeInput = () => {
             if (inputStarted) return;
             if (!waitFor(isCurrentCaptionTab, 2000, 0.1)) throw Error("Safari 投稿标签尚未获得焦点。");
@@ -912,6 +932,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                 // Give other uploads a turn only between completed queries, never with a live picker.
                 const canYield = foreground && overseas && !readback && Date.now() >= yieldAfter;
                 const response = poll(mode, canYield ? "yield-between-topics" : "");
+                if (response === "caption-topics-inactive" && Date.now() < focusBy) return;
                 const action = "caption-type ";
                 if (!readback && typeof response === "string" && response.startsWith(action)) {
                     startNativeInput();

@@ -30,6 +30,18 @@
         return "instagram-load-error";
     }
     if (!owned) return "wait";
+    // Retry a stalled TikTok shell only before intake in the marked tab.
+    if ((mode === "begin" || mode === "retry-empty-page") && draft.platform === "tiktok" &&
+        !saved && location.hash === marker && document.title === "TikTok Studio" &&
+        (!document.body || (document.readyState === "complete" && !document.body.innerText.trim())) &&
+        !document.querySelector('input,textarea,video,iframe,[contenteditable="true"],[role="dialog"]') &&
+        !window[stateKey]?.submittedAt && !window[stateKey]?.receive) {
+        if (mode === "retry-empty-page") {
+            location.reload();
+            return "reloading";
+        }
+        return "tiktok-empty-page";
+    }
     const visible = node => node.getClientRects().length > 0;
     const normalize = text => (text || "").replace(/[\u200b\ufeff]/g, "").replace(/\s+/g, " ").trim();
     const youtube = draft.platform === "youtube";

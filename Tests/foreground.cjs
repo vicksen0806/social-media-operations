@@ -39,11 +39,14 @@ const safari = {
         const mode = code.includes('transfer.receive') ? 'chunk' : code.match(/,mode="([^"]+)"/)?.[1];
         if (!mode) return true;
         if (mode === 'retry-instagram-page') { port.reloads++; return 'reloading'; }
+        if (mode === "begin" && port.emptyTikTok) return "tiktok-empty-page";
+        if (mode === "retry-empty-page") { port.emptyRetries++; port.emptyTikTok=false; return "reloading"; }
         if (mode === 'begin' && port.loadErrors > 0) {
             port.loadErrors--;
             return 'instagram-load-error';
         }
         if (mode === 'verify-passive' && port.lostFocus > 0) return 'caption-topics-editable';
+        if (mode === "caption-topics" && port.lostFocus === 0) return "caption-topics-ready";
         if (mode === 'caption-topics' && port.lostFocus > 0) {
             port.lostFocus--;
             return 'caption-topics-inactive';
@@ -180,3 +183,24 @@ const persistentStart = events.length;
 assert.match(run('instagram','background','6'), /Instagram 投稿页加载失败/);
 assert.equal(port.reloads,2);
 assert.equal(events.slice(persistentStart).some(([m])=>m==='upload'),false);
+
+port.loadErrors = 0;
+port.emptyTikTok = true;
+port.emptyRetries = 0;
+const blankStart = events.length;
+assert.equal(run('tiktok','background','7'), 'READY');
+assert.equal(port.emptyRetries,1);
+assert.equal(events.slice(blankStart).filter(([m])=>m==='upload').length,1);
+
+// Safari can require several polls to focus after every foreground handoff.
+// Do not exhaust the retry budget in the first few polls or abandon the tail.
+port.lostFocus = 55;
+const resumeStart = events.length;
+assert.equal(run('tiktok','background','0'), 'READY');
+assert.equal(port.lostFocus,0);
+assert.equal(events.slice(resumeStart).filter(([m])=>m==='upload').length,1);
+assert.equal(events.slice(resumeStart).some(([m])=>m==='caption-topics-restore'),false);
+port.lostFocus = Infinity;
+const pauseStart = events.length;
+assert.match(run('tiktok','background','a'),/失去焦点/);
+assert.equal(events.slice(pauseStart).some(([m])=>m==='caption-topics-restore'),false);

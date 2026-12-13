@@ -248,3 +248,22 @@ test("a single remaining character gets extra time and an empty full spelling is
     assert.equal(topicMatching.emptyPrefixExpired("AI站","#A",480),false);
     assert.equal(topicMatching.emptyPrefixExpired("AI站","#A",1000),true);
 });
+
+test("a completely silent picker gets a final, bounded original lookup after the last character",()=>{
+    for (const platform of ["tiktok","instagram","youtube","facebook","x"]) {
+        let last=false, retries=0;
+        const result=run(platform,"nocode",key=>{
+            if(key==="n")last=true;
+            if(last && key==="nocode") {
+                retries++;
+                return [["nocode","1.7K posts"],["nocodetips","720K posts"]];
+            }
+            return [];
+        });
+        assert.equal(result.status,"caption-topics-ready",platform);
+        assert.deepEqual(result.seen,["nocode","nocod","noco","noc","no","n","nocode"]);
+        assert.equal(result.text,"Text #nocode");
+        assert.deepEqual(result.clicks,["nocode"]);
+        assert.ok(retries<10);
+    }
+});

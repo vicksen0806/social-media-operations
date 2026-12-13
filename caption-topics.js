@@ -26,6 +26,22 @@ const captionTopics = (() => {
         return {lead, initial: lead + steps[0].prefix + steps[0].query, steps, tail: body.slice(offset), body};
     }
 
+    // A history chip belongs to this caption only. Never treat the history
+    // carousel as a ranked recommendation list or accept a partial spelling.
+    function tiktokHistory(editor, name, visible, enabled) {
+        const box = editor.closest(".caption-markup-caption");
+        if (!box || box.querySelectorAll('.public-DraftEditor-content').length !== 1) return null;
+        const matches = [...box.querySelectorAll('.caption-history .hashtag-list [role="listitem"]')]
+            .filter(item => {
+                if (!item.isConnected || !visible(item) || !enabled(item) ||
+                    item.closest('a,[hidden],[aria-hidden="true"],[inert]') || item.querySelector('a,button,input')) return false;
+                const label = item.querySelector('.suggest-item')?.textContent?.trim();
+                return /^[#＃]\s*[\p{L}\p{M}\p{N}_]+$/u.test(label || "") &&
+                    topicMatching.folded(label.replace(/^([#＃])\s*/u, "")) === topicMatching.folded(name);
+            });
+        return matches.length === 1 ? matches[0] : null;
+    }
+
     function options(editor, platform, visible, enabled) {
         const doc = editor.ownerDocument;
         const dialog = editor.closest('[role="dialog"], ytcp-uploads-dialog');
@@ -38,6 +54,14 @@ const captionTopics = (() => {
             facebook: '[role="listbox"] [role="option"]'
         };
         rows.push(...doc.querySelectorAll(selectors[platform]));
+        if (platform === "tiktok") {
+            // Some renders expose the topic and its count without an option role.
+            for (const label of doc.querySelectorAll(".mention-list-popover .hash-tag-topic")) {
+                const row = label.parentElement;
+                if (row?.querySelector?.(".hash-tag-view-count") &&
+                    row.querySelectorAll(".hash-tag-topic").length === 1) rows.push(row);
+            }
+        }
         const youtubeLabels = platform === "youtube" && !rows.some(row => row.localName === "ytcp-hashtag-suggestion" && visible(row))
             ? youtubeRenderedOptions(doc, visible) : null;
         if (youtubeLabels) rows.push(...youtubeLabels.keys());
@@ -62,6 +86,11 @@ const captionTopics = (() => {
             return found.length === 1 ? found[0] : null;
         };
         const label = row => {
+            if (platform === "tiktok") {
+                const tag = row.querySelector?.(".hash-tag-topic")?.textContent || row.innerText;
+                const match = tag?.trim().match(/^[#＃]\s*([\p{L}\p{M}\p{N}_\p{Cf}]+)(?=\s|$)/u);
+                if (match) return "#" + match[1];
+            }
             const displayed = row.localName === "ytcp-hashtag-suggestion" && row.querySelector("#display-name")?.textContent;
             if (displayed) return displayed;
             // Highlighted prefixes can occupy a separate span on any platform.
@@ -330,12 +359,35 @@ const captionTopics = (() => {
             flow.complete = true;
             return "wait";
         }
+        function historyMatch() {
+            if (platform !== "tiktok" || !needsNativeTag || flow.historyAt === flow.index ||
+                native.includes(topicMatching.folded(next.name)) ||
+                flow.used.some(name => !native.includes(topicMatching.folded(name)))) return null;
+            return tiktokHistory(editor, next.name, visible, enabled);
+        }
+        function useHistory(prefix, original) {
+            const chip = historyMatch();
+            if (!chip) return false;
+            // TikTok appends a history chip at the caret without adding a
+            // separator. Confirm a trailing space before the first click too.
+            const raw = "value" in editor ? editor.value : editor.textContent || "";
+            if (next.prefix && !/\s$/u.test(raw)) {
+                if (flow.spacingAt === flow.index) return false;
+                flow.spacingAt = flow.index;
+                return edit(editor, " ");
+            }
+            flow.historyAt = flow.index;
+            flow.pending = {prefix, original, query: next.query, at: Date.now(), history: true};
+            chip.click();
+            return true;
+        }
         if (!flow.pending) {
             const prefix = flow.expected + next.prefix;
             const original = prefix + next.tag;
             const firstAlreadyTyped = flow.index === 0 && actual === compare(plan.initial);
             if (!firstAlreadyTyped) {
                 if (actual !== compare(flow.expected)) return "caption-topics-copy-changed";
+                if (useHistory(prefix, original)) return "wait";
                 if (!edit(editor, next.prefix + next.query)) {
                     if (!nativeTyping && platform !== "instagram") return "wait";
                     const command = prepareKeyboardQuery(editor, flow, text, next.prefix + next.query, {platform, visible, enabled});
@@ -369,6 +421,25 @@ const captionTopics = (() => {
         };
         const typed = pending.prefix + pending.query;
         const now = Date.now(), elapsed = now - pending.at;
+        if (pending.history) {
+            if (actual === compare(typed) && native.includes(topicMatching.folded(next.name)) &&
+                flow.used.every(name => native.includes(topicMatching.folded(name)))) {
+                const applied = [...text.matchAll(hashtag)].at(-1)?.[0];
+                finish(typed, {name:topicMatching.name(applied || next.name)});
+                return "wait";
+            }
+            if (actual !== compare(flow.expected) && actual !== compare(typed)) return "caption-topics-copy-changed";
+            if (elapsed < 1500) return "wait";
+            if (actual === compare(flow.expected)) {
+                // The click did nothing. Start a normal search only once.
+                delete flow.pending;
+                return "wait";
+            }
+            // Plain text is a query, never a confirmed hashtag.
+            delete pending.history;
+            pending.at = now;
+            return "wait";
+        }
         if (pending.splitQuery) {
             if (actual !== compare(pending.prefix + pending.splitQuery.partial)) {
                 if (actual !== compare(typed)) return "caption-topics-copy-changed";
@@ -387,9 +458,21 @@ const captionTopics = (() => {
                 return "wait";
             }
             if (pending.splitQuery.partial === "") {
+                if (useHistory(pending.prefix, pending.original)) return "wait";
                 // Let the editor close the old picker before starting a new one.
                 if (!edit(editor, next.prefix === " " ? " #" : "#")) return "wait";
                 pending.splitQuery.partial = "#";
+                pending.at = now;
+                return "wait";
+            }
+            if (platform === "tiktok" && pending.splitQuery.partial === "#" &&
+                /^[a-z0-9_]{2,}$/i.test(pending.splitQuery.last)) {
+                // Trigger the typeahead with a real prefix before completing the
+                // word. The next poll checks the entire caption and this prefix.
+                const first = pending.splitQuery.last[0];
+                if (!edit(editor, first)) return "wait";
+                pending.splitQuery.partial += first;
+                pending.splitQuery.last = pending.splitQuery.last.slice(1);
                 pending.at = now;
                 return "wait";
             }
@@ -438,11 +521,12 @@ const captionTopics = (() => {
         }
         const retryLastCharacter = ["instagram", "tiktok", "youtube"].includes(platform);
         const shortened = topicMatching.folded(next.name) !== topicMatching.folded(pending.query);
-        const wait = shortened ? 2200 : platform === "x" ? 1750 :
+        const wait = pending.finalLookup ? 3400 : shortened ? 2200 : platform === "x" ? 1750 :
             !pending.sawOptions && pending.restarted ? 2600 :
             !pending.sawOptions && pending.splitRetried ? 1800 :
             retryLastCharacter ? 5700 : 3600;
-        if (retryLastCharacter && !shortened && !pending.splitRetried && !rows.length && elapsed >= 1700) {
+        const wakeAfter = platform === "tiktok" ? 2800 : 1700;
+        if (retryLastCharacter && !shortened && !pending.splitRetried && !rows.length && elapsed >= wakeAfter) {
             // An empty list is not an input failure. Wake the picker inside the editor without OS keystrokes.
             const last = pending.query.slice(1 + (topicMatching.nextQuery(pending.query.slice(1), pending.query) || "").length);
             if (!edit(editor, "", last)) return "wait";
@@ -456,13 +540,14 @@ const captionTopics = (() => {
         if (!lookupEnded || (candidate && elapsed < wait + 800)) return "wait";
         // A last-character edit cannot always wake a stalled picker. Restart
         // only the current tail once, before accepting a shorter search.
-        if (!shortened && !pending.restarted && !pending.sawOptions) {
+        if (!shortened && !pending.restarted && (!pending.sawOptions || historyMatch())) {
             if (!edit(editor, "", pending.query)) return "caption-topics-copy-changed";
             pending.restarted = true;
             pending.splitQuery = {partial: "", last: pending.query.slice(1)};
             pending.at = now;
             return "wait";
         }
+        if (pending.finalLookup) return skip();
         const key = topicMatching.nextQuery(next.name, pending.query);
         if (key) {
             const query = "#" + key;
@@ -474,6 +559,14 @@ const captionTopics = (() => {
             flow.pending = {prefix: pending.prefix, original: pending.original, previous: typed,
                 query, at: now, sawOptions: pending.sawOptions, restarted: pending.restarted,
                 splitRetried: pending.splitRetried, createSeen: pending.createSeen || pending.create};
+            return "wait";
+        }
+        // A completely silent menu can recover after the prefix walk. Retry
+        // the original once without starting a second shortening cycle.
+        if (shortened && pending.restarted && !pending.sawOptions) {
+            if (!edit(editor, next.query, pending.query)) return "caption-topics-copy-changed";
+            flow.pending = {prefix: pending.prefix, original: pending.original, previous: typed,
+                query: next.query, at: now, restarted: true, splitRetried: true, finalLookup: true};
             return "wait";
         }
         return skip();

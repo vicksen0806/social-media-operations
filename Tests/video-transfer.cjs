@@ -251,3 +251,30 @@ test("an inactive Safari picker releases the lock, then resumes without shorteni
     assert.equal(flow.pending.splitQuery,undefined);
     assert.equal(caption.value,"text #one");
 });
+
+test("only a blank marked TikTok shell with no saved transfer or composer can reload",()=>{
+    const {step,context,window,stateKey}=composer();
+    let reloads=0;
+    const doc=context.document;
+    doc.title="TikTok Studio";
+    doc.readyState="loading";
+    doc.querySelector=()=>null;
+    context.location.reload=()=>reloads++;
+    step("retry-empty-page");
+    assert.equal(reloads,0);
+    delete window[stateKey];
+    context.sessionStorage.getItem=()=>null;
+    assert.equal(step("begin"),"tiktok-empty-page");
+    assert.equal(step("retry-empty-page"),"reloading");
+    assert.equal(reloads,1);
+    doc.querySelector=()=>({});
+    step("retry-empty-page");
+    doc.querySelector=()=>null;
+    doc.body={innerText:"Description"};
+    doc.readyState="complete";
+    step("retry-empty-page");
+    context.location.hash="#other";
+    doc.body.innerText="";
+    step("retry-empty-page");
+    assert.equal(reloads,1);
+});
