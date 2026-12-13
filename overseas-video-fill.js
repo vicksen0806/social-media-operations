@@ -290,7 +290,7 @@
                 visible(node) && node.complete && node.naturalWidth > 0));
             return preview?.currentSrc || preview?.src || "";
         }
-        if (platform === "youtube") return youtubeCoverImages().map(img => img.currentSrc || img.src).join("|");
+        if (platform === "youtube") return youtubeCoverSources().join("|");
         const dialog = all(document, configuration.coverDialog).filter(visible);
         if (platform === "instagram") {
             // The Edit panel renders the selected image as a background rather than an img element.
@@ -307,11 +307,60 @@
         const nodes = new Set([...all(document, configuration.coverPreview), ...dialog.flatMap(node => all(node, 'img[src^="blob:"], img[src^="data:"]'))]);
         return [...nodes].filter(visible).map(node => node.currentSrc || node.src).filter(Boolean).join("|");
     }
-    function youtubeCoverImages() {
-        return all(document, configuration.coverPreview).filter(img =>
-            visible(img) && img.complete && img.naturalWidth > 0 &&
-            (/^(?:blob:|data:image\/)/i.test(img.currentSrc || img.src) ||
-                img.closest('[aria-label="Uploaded thumbnail"], [aria-label="已上传的缩略图"]')));
+    function youtubeCoverSources() {
+        const dialog = unique(all(document, "ytcp-uploads-dialog").filter(visible));
+        if (!dialog) return [];
+        // The Details editor may disappear before the player poster is ready.
+        // Never sample a playing frame or a thumbnail from the channel dashboard.
+        const sources = new Set();
+        const add = src => {
+            if (/^(?:blob:|data:image\/|https:\/\/)/i.test(src || "")) sources.add(src);
+        };
+        for (const img of all(dialog, configuration.coverPreview)) {
+            const src = img.currentSrc || img.src;
+            if (visible(img) && img.complete && img.naturalWidth &&
+                (/^(?:blob:|data:image\/)/i.test(src) ||
+                 img.closest('ytcp-thumbnail-uploader, [aria-label="Uploaded thumbnail" i], [aria-label="已上传的缩略图"]'))) add(src);
+        }
+        for (const player of all(dialog, configuration.media + ", #video-preview, .html5-video-player")) {
+            for (const node of all(player, 'video[poster], img, .ytp-cued-thumbnail-overlay-image, [style*="background-image"]')) {
+                if (!visible(node)) continue;
+                if (node.poster) add(node.poster);
+                else if (node.complete && node.naturalWidth >= 64) add(node.currentSrc || node.src);
+                else add(getComputedStyle(node).backgroundImage.match(/^url\(["']?(.+?)["']?\)$/i)?.[1]);
+            }
+        }
+        return [...sources];
+    }
+    function youtubeCoverCheck(flow) {
+        if (!flow.applied || !flow.coverFile) return "unavailable";
+        const before = new Set(flow.before.split("|"));
+        const current = youtubeCoverSources().filter(src => !before.has(src));
+        // Each URL gets its own result. Another preview can appear while a
+        // decode is in flight, or the same URL can briefly be unreadable.
+        if (!flow.reviewingPoster && all(document, "ytcp-uploads-dialog ytcp-video-visibility-select").some(visible)) {
+            flow.reviewingPoster = true;
+            delete flow.coverChecks;
+        }
+        const checks = flow.coverChecks ||= new Map();
+        for (const src of current) {
+            const previous = checks.get(src);
+            if (previous?.matches) {
+                flow.accepted = true;
+                delete flow.coverChecks;
+                delete flow.coverFile;
+                return "accepted";
+            }
+            if (previous && (previous.pending || previous.tries >= 4 || Date.now() < previous.retryAt)) continue;
+            const check = {pending: true, tries: (previous?.tries || 0) + 1};
+            checks.set(src, check);
+            coverMatches(flow.coverFile, src).then(matches => {
+                check.matches = matches;
+                check.pending = false;
+                check.retryAt = Date.now() + 1000;
+            });
+        }
+        return "wait";
     }
     async function coverMatches(file, preview) {
         if (!file || !preview) return false;
@@ -321,7 +370,11 @@
             const expectedBytes = new Uint8Array(await file.arrayBuffer());
             for (const src of preview.split("|")) {
                 try {
-                    const blob = await (await fetch(src)).blob();
+                    const response = platform === "youtube" && src.startsWith("https:")
+                        ? await fetch(src, {cache: "no-cache", signal: AbortSignal.timeout(4000)})
+                        : await fetch(src);
+                    if (!response.ok) continue;
+                    const blob = await response.blob();
                     const actual = new Uint8Array(await blob.arrayBuffer());
                     if (actual.length === expectedBytes.length && actual.every((byte, index) => byte === expectedBytes[index])) return true;
                     previews.push(await createImageBitmap(blob));
@@ -335,6 +388,7 @@
             const canvas = document.createElement("canvas");
             canvas.width = canvas.height = 32;
             const context = canvas.getContext("2d", {willReadFrequently: true});
+            if (platform === "youtube") context.imageSmoothingQuality = "high";
             const pixels = image => {
                 context.clearRect(0, 0, 32, 32);
                 context.drawImage(image, 0, 0, 32, 32);
@@ -356,6 +410,16 @@
                     actual = pixels(image);
                 }
                 const error = actual.reduce((total, value, index) => total + Math.abs(value - expected[index]), 0);
+                // YouTube's padded JPEGs introduce dark pixels at both edges.
+                // Check the interior separately before allowing that edge error.
+                if (platform === "youtube" && imageRatio > ratio * 1.03) {
+                    let interior = 0;
+                    for (let i = 0; i < actual.length; i++) {
+                        const x = (i >> 2) % 32;
+                        if (x > 0 && x < 31) interior += Math.abs(actual[i] - expected[i]);
+                    }
+                    return error / actual.length < 7 && interior / (30 * 32 * 4) < 4;
+                }
                 return error / actual.length < 4;
             });
         } catch (_) {
@@ -381,6 +445,6 @@
     }
 
     return {configuration, openComposer, advance, advanceControls, manualPost, youtubeVisibility, facebookComposer, facebookPreviewReady, facebookDropTarget, instagramReviewReady, instagramIntake, dropInstagramVideo,
-        coverInput, coverControl, coverPreview, coverConfirm, coverMatches, tiktokCoverDialog, tiktokCoverImage, tiktokUploadReady,
+        coverInput, coverControl, coverPreview, coverConfirm, coverMatches, youtubeCoverCheck, tiktokCoverDialog, tiktokCoverImage, tiktokUploadReady,
         instagramStep, facebookSavedCover};
 }

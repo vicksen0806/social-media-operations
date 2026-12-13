@@ -755,6 +755,7 @@
                 return overseas.coverInput() || overseas.coverControl() ? "available" : "unavailable";
             }
             if (mode === "cover-begin") {
+                if (youtube && flow.accepted) return "finish";
                 if (flow.applied) return "check 0";
                 if (draft.platform === "facebook" && flow.originalCover === undefined) {
                     flow.originalCover = overseas.facebookSavedCover();
@@ -799,6 +800,7 @@
                 return "submitted";
             }
             if (mode === "cover-check") {
+                if (youtube) return flow.accepted ? "accepted" : overseas.youtubeCoverCheck(flow);
                 if (draft.platform === "facebook" && flow.save && overseas.manualPost()) {
                     const savedCover = overseas.facebookSavedCover();
                     if (!savedCover || savedCover === flow.originalCover) return "wait";

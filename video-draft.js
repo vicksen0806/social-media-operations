@@ -552,24 +552,15 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                     if (covers.length) {
                         if (overseas) {
                             try {
-                                if (facebook) {
-                                    // Finish the thumbnail only after the video is ready. Safari can
-                                    // defer the file preview in an inactive Facebook thumbnail dialog.
-                                    const covered = waitFor(() => withForeground(() => {
-                                        uploadCovers();
-                                        return true;
-                                    }, {temporary: true}) === true, 75000);
+                                if (youtube && poll("cover-finish") !== "confirmed") {
+                                    showStage("等待 YouTube 处理完成后上传封面");
+                                    const ready = waitFor(() => poll("youtube-cover-step") === "available", 360000, 1);
                                     checkStop();
-                                    if (!covered) throw Error("Safari 忙于其他投稿，Facebook 封面未确认。");
-                                } else if (youtube) {
-                                    if (poll("cover-finish") !== "confirmed") {
-                                        showStage("等待 YouTube 处理完成后上传封面");
-                                        const ready = waitFor(() => poll("youtube-cover-step") === "available", 360000, 1);
-                                        checkStop();
-                                        if (!ready) throw Error("YouTube 仍在处理成片，自定义封面尚未上传。");
-                                        uploadCovers();
-                                    }
-                                } else {
+                                    if (!ready) throw Error("YouTube 仍在处理成片，自定义封面尚未上传。");
+                                    uploadFocusedCover("YouTube");
+                                } else if (facebook) {
+                                    uploadFocusedCover("Facebook");
+                                } else if (!youtube) {
                                     uploadCovers();
                                 }
                             } catch (error) {
@@ -702,7 +693,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
             if (douyinReview) return "COPY_AND_SCHEDULE_REVIEW";
             return scheduled || "SCHEDULE_REVIEW";
         }
-        const coverWarning = needsCoverReview ? "9:16 自定义封面未确认。" : "";
+        const coverWarning = () => needsCoverReview ? "9:16 自定义封面未确认。" : "";
         if (youtube) {
             showStage("核对 YouTube 发布确认页");
             const review = waitFor(() => {
@@ -711,12 +702,24 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                 return ["ready", "audience"].includes(state) ? state : undefined;
             }, 90000, 0.35);
             checkStop();
+            if (review === "ready" && needsCoverReview) {
+                // Visibility can expose the poster after Details has timed out.
+                // Recheck only the image already sent, never resubmit a file.
+                showStage("核对 YouTube 发布页封面");
+                const checked = waitFor(() => {
+                    const status = poll("cover-check");
+                    if (status === "unavailable" || status === "confirmed") return status;
+                    if (status === "accepted") return poll("cover-finish");
+                }, 12000, 0.4);
+                checkStop();
+                needsCoverReview = checked !== "confirmed";
+            }
             const reviewWarning = review === "audience" ? "请在 Safari 选择 YouTube 视频受众。" :
                 review !== "ready" ? "YouTube 发布确认页尚未就绪。" : "";
-            if (reviewWarning || warnings) throw Error([reviewWarning, coverWarning, warnings].filter(Boolean).join(" · "));
+            if (reviewWarning || warnings) throw Error([reviewWarning, coverWarning(), warnings].filter(Boolean).join(" · "));
             return needsCoverReview ? "REVIEW_COVER" : "READY";
         }
-        if (warnings) throw Error([warnings, coverWarning].filter(Boolean).join(" · "));
+        if (warnings) throw Error([warnings, coverWarning()].filter(Boolean).join(" · "));
         if (result === "review-length") return "REVIEW_BOTH";
         if (poll("schedule-status") === "SCHEDULE_REVIEW") {
             return needsCoverReview ? "COVER_AND_SCHEDULE_REVIEW" : "SCHEDULE_REVIEW";
@@ -968,6 +971,17 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
             ? "视频和配文已填入。请在 Safari 悬停封面并点击「编辑封面」，然后重试小红书。"
             : "请在 Safari 核对封面编辑器，并手动补齐未确认的封面。");
         return result;
+    }
+
+    // Safari may defer the image preview in an inactive upload dialog.
+    // Wait for video processing before taking the shared foreground lock.
+    function uploadFocusedCover(platform) {
+        const covered = waitFor(() => withForeground(() => {
+            uploadCovers();
+            return true;
+        }, {temporary: true}) === true, 75000);
+        checkStop();
+        if (!covered) throw Error("Safari 忙于其他投稿，" + platform + " 封面未确认。");
     }
 
     function uploadCovers(early = false) {

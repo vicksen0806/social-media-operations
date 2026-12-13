@@ -35,7 +35,7 @@ const captionTopics = (() => {
             tiktok: '[role="option"], .hashtag-suggestion-item, .mention-list-popover [class*="suggestion-item" i]',
             instagram: '[role="listbox"] [role="option"]',
             youtube: 'ytcp-hashtag-suggestion, ytcp-social-suggestions :is([role="option"], tp-yt-paper-item, button), ytcp-hashtag-suggestions :is([role="option"], tp-yt-paper-item, button), ytcp-social-suggestion, ytcp-mention-suggestions :is([role="option"], tp-yt-paper-item, button), [aria-label="Suggestions" i] :is([role="option"], tp-yt-paper-item, button), [role="listbox"] [role="option"]',
-            facebook: 'ul[role="listbox"] li[role="option"]'
+            facebook: '[role="listbox"] [role="option"]'
         };
         rows.push(...doc.querySelectorAll(selectors[platform]));
         const youtubeLabels = platform === "youtube" && !rows.some(row => row.localName === "ytcp-hashtag-suggestion" && visible(row))
@@ -56,11 +56,17 @@ const captionTopics = (() => {
         }
         const control = row => {
             if (platform !== "facebook") return row;
-            const found = [...row.querySelectorAll('div[role="none"][tabindex="-1"], button, [role="button"]')]
-                .filter(node => visible(node) && enabled(node));
+            const controls = [...row.querySelectorAll('div[role="none"][tabindex="-1"], button, [role="button"]')];
+            if (!controls.length && row.matches('[role="option"]')) return row;
+            const found = controls.filter(node => visible(node) && enabled(node));
             return found.length === 1 ? found[0] : null;
         };
         const label = row => {
+            if (platform === "facebook") {
+                // Search highlighting can wrap just the typed prefix in a span.
+                const full = row.innerText?.trim().match(/^[#＃][\p{L}\p{M}\p{N}_\p{Cf}]+(?=\s|$)/u);
+                if (full) return full[0];
+            }
             if (youtubeLabels?.has(row)) return youtubeLabels.get(row);
             if (row.localName === "ytcp-hashtag-suggestion") return row.querySelector("#display-name")?.textContent;
             const labels = [...row.querySelectorAll('[data-testid="typeaheadResult"], [data-hashtag], span, div, #text, #name')]
@@ -390,7 +396,8 @@ const captionTopics = (() => {
         pending.sawOptions ||= rows.length > 0;
         pending.create ||= topicMatching.offersCreation(next.name, rows);
         const reserved = flow.used.concat(plan.steps.filter(step => step.name !== next.name).map(step => step.name));
-        const candidate = topicMatching.choose(next.name, rows, {reserved, joinedSuffix: platform === "youtube"});
+        const candidate = topicMatching.choose(next.name, rows, {reserved, joinedSuffix: platform === "youtube",
+            containedQuery: facebook});
         const stable = topicMatching.ready(pending, rows, elapsed, facebook ? 850 : 600);
         if (candidate && stable && (candidate.tier <= 1 || elapsed >= 1400)) {
             pending.selected = candidate;

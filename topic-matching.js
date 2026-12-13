@@ -19,11 +19,13 @@ const topicMatching = (() => {
             short.slice(index + 2) === long.slice(index + 2);
     }
 
-    function tier(requested, actual, joinedSuffix = false) {
+    function tier(requested, actual, joinedSuffix = false, containedQuery = false) {
         if (name(requested) === name(actual)) return 0;
         const left = folded(requested), right = folded(actual);
         if (!left || !right) return Infinity;
         if (left === right) return 1;
+        // Facebook suggests compound hashtags without a separator or a length limit.
+        if (containedQuery && right.includes(left)) return 2;
         const latin = /^[a-z][a-z0-9_]*$/.test(left);
         const expansion = right.startsWith(left) && (latin
             ? (left.length >= 4 && /^(?:[_ -][\p{L}\p{N}_]|\p{Script=Han})/u.test(right.slice(left.length))) ||
@@ -54,11 +56,12 @@ const topicMatching = (() => {
         return hasChinese(shortened) ? shortened : null;
     }
 
-    function choose(requested, candidates, {near = true, reserved = [], joinedSuffix = false, domestic = false} = {}) {
+    function choose(requested, candidates, {near = true, reserved = [], joinedSuffix = false, containedQuery = false, domestic = false} = {}) {
         const maxTier = domestic && hasChinese(requested) ? Infinity : near ? 2 : 1;
         const used = new Set(reserved.map(folded));
         const ranked = candidates.filter(item => item.name && !item.create && !used.has(folded(item.name)))
-            .map(item => ({...item, tier: tier(requested, item.name, joinedSuffix), count: popularity(item.metrics, item.name)}))
+            .map(item => ({...item, tier: tier(requested, item.name, joinedSuffix, containedQuery),
+                count: popularity(item.metrics, item.name)}))
             .filter(item => item.tier <= maxTier);
         const sameName = ranked.filter(item => item.tier <= 1);
         const eligible = sameName.length ? sameName : ranked;
