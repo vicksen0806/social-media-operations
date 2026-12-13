@@ -38,7 +38,7 @@ function run(args) {
         ...topicSkips.map(note => "TOPIC 已跳过 " + note)].join("\n");
 }
 
-function prepare([payloadPath, editorPath, token, profile, opened, stopFile, foregroundPath, presentation, topicKeyHelper]) {
+function prepare([payloadPath, editorPath, token, profile, opened, stopFile, foregroundPath, presentation, topicKeyHelper, recovery]) {
     const stopRequested = () => Boolean(stopFile && $.NSFileManager.defaultManager.fileExistsAtPath(stopFile));
     function showStage(label) {
         if (stage === label) return;
@@ -78,6 +78,8 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
     const captionSource = readText(editorPath.replace(/video-fill\.js$/, "caption-topics.js"));
     const scheduleSource = draft.schedule ? readText(editorPath.replace(/video-fill\.js$/, "native-schedule.js")) : "null";
     const overseas = ["tiktok", "instagram", "youtube", "facebook"].includes(draft.platform);
+    // A sibling may be searching a long hashtag. Queue time is separate from the upload/cover timeout.
+    const foregroundQueueTimeout = 900000;
     const topicWorkTime = (draft.topics || []).reduce((time, name) =>
         time + 20000 + Array.from(name).length * (captionPicker ? 3500 : 6000), 5000);
     const overseasSource = overseas ? readText(editorPath.replace(/video-fill\.js$/, "overseas-video-fill.js")) : "null";
@@ -105,6 +107,8 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
         return matches.length ? matches : undefined;
     }, opened === "opened" ? 8000 : 1000);
     if (stopRequested()) return "STOPPED";
+    const receiptOnly = recovery === "receipt-only";
+    if (!windows && receiptOnly) throw Error("原 Safari 账号窗口不可用，未重新上传。");
     if (!windows) return "PROFILE_WINDOW_MISSING";
 
     const onComposer = address => {
@@ -150,7 +154,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
         // The chunk uses the Base64 alphabet. Only the smaller draft data needs JSON encoding.
         const code = mode === "chunk" ? "(()=>{try { const transfer=window.__studioVideoDraft;" +
             "return transfer?.token===" + JSON.stringify(token) + " && transfer.receive ? transfer.receive('" +
-            chunk + "') : 'ERROR 投稿页已刷新，请重试。';" +
+            chunk + "') : 'transfer-lost';" +
             "} catch(e) { return 'ERROR ' + e.message; }})()" :
             "(()=>{ try { const {draft,token,marker,stateKey,base}=" + config +
             ",mode=" + JSON.stringify(mode) + ",chunk=" + JSON.stringify(chunk) +
@@ -182,7 +186,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
             const check = foregroundHeld ? recover() : waitFor(() => {
                 const response = withForeground(recover, {temporary: true});
                 return response === "foreground-busy" ? undefined : response;
-            }, 75000, 0.25);
+            }, foregroundQueueTimeout, 0.25);
             checkStop();
             if (!check) throw Error("Safari 尚未恢复响应，请核对现有草稿。");
             result = check.value;
@@ -207,6 +211,18 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
     for (const candidate of windows) {
         const match = findDraft(candidate, true);
         if (match) { win = candidate; tab = match; break; }
+    }
+    if (receiptOnly) {
+        checkStop();
+        showStage("复查原投稿页回执");
+        const receipt = tab && step(win, tab, "final-receipt");
+        if (typeof receipt !== "string" || !receipt.startsWith("confirmed ")) {
+            throw Error("未能确认原草稿的最终状态，请在 Safari 核对。未重新上传。");
+        }
+        const report = JSON.parse(receipt.slice(10));
+        topicNotes = report.notes;
+        topicSkips = report.skips;
+        return report.cover ? "READY" : "REVIEW_COVER";
     }
     let canClose = !tab;
     if (stopRequested()) return "STOPPED";
@@ -262,8 +278,8 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
             : "Facebook Reels 投稿页未就绪。请在 Safari 核对「Create reel」页面。");
         tab = openedTab;
     }
-    function poll(mode) {
-        const result = ifPresent(() => step(win, tab, mode));
+    function poll(mode, chunk = "") {
+        const result = ifPresent(() => step(win, tab, mode, chunk));
         if (result !== undefined) return result;
 
         // A redirect can briefly invalidate the tab reference. Reacquire only
@@ -365,7 +381,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                 }, {opening: true, temporary: presentation !== "foreground"});
                 checkLogin();
                 return ready(result) ? result : undefined;
-            }, 90000, 0.25);
+            }, foregroundQueueTimeout, 0.25);
             checkStop();
         }
         const readyDeadline = Date.now() + 45000;
@@ -387,7 +403,27 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
             delay(0.12);
         }
         if (status === "ready") return "READY";
-        if (status === "transfer") {
+        if (status !== "transfer" && status !== "submitted") {
+            throw Error("找不到视频上传控件，请检查 " + profile + " 的登录状态和投稿页。");
+        }
+        // Only restart local buffering on explicit loss before dispatch. A lost upload reply is never replayed.
+        transfer: for (let attempt = 0; status === "transfer"; attempt++) {
+            if (attempt) {
+                if (attempt > 1) throw Error("Safari 多次丢失视频缓存，已停止传送，请检查投稿页。");
+                showStage("重新核对原投稿页并恢复视频传送");
+                const resumed = waitFor(() => {
+                    checkLogin();
+                    const resume = () => {
+                        const value = ifPresent(() => step(win, tab, "resume-transfer"));
+                        if (value === "transfer-changed") throw Error("草稿状态已变化，已停止重传。");
+                        if (overseas && value === "open-composer") poll("open-composer");
+                        return value === "transfer";
+                    };
+                    return foregroundIntake ? withForeground(resume, {temporary:true}) === true : resume();
+                }, 20000, 0.3);
+                checkStop();
+                if (!resumed) throw Error("未能确认原投稿页的空白上传控件，已停止重传。");
+            }
             canClose = true;
             showStage("传送视频到 Safari 0%");
             const file = $.NSFileHandle.fileHandleForReadingAtPath(videoPath);
@@ -398,7 +434,9 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                     checkStop();
                     const data = file.readDataOfLength(Math.min(remaining, videoChunkBytes));
                     const length = Number(data.length);
-                    if (!length || step(win, tab, "chunk", ObjC.unwrap(data.base64EncodedStringWithOptions(0))) !== "received") {
+                    const receipt = length && step(win, tab, "chunk", ObjC.unwrap(data.base64EncodedStringWithOptions(0)));
+                    if (receipt === "transfer-lost") continue transfer;
+                    if (receipt !== "received") {
                         throw Error("视频传输中断，请确认文件未移动或修改后再试。");
                     }
                     remaining -= length;
@@ -408,7 +446,20 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                 checkStop();
                 showStage("交给平台上传视频");
                 if (Number(file.readDataOfLength(1).length)) throw Error("原视频大小有变化，请重新选择。");
-                const handOff = () => ifPresent(() => step(win, tab, "upload"));
+                const handOff = () => {
+                    const receipt = waitFor(() => {
+                        const value = ifPresent(() => step(win, tab, "upload"));
+                        if (value === "upload-wait") {
+                            showStage("等待视频上传控件恢复");
+                            return;
+                        }
+                        // Keep an unknown outcome distinct from a confirmed missing control.
+                        return {value};
+                    }, 12000, 0.25);
+                    checkStop();
+                    if (!receipt) throw Error("未找到唯一可用的视频上传控件，请核对 Safari 投稿页。");
+                    return receipt.value;
+                };
                 let submitted;
                 if (facebook || draft.platform === "instagram") {
                     const site = facebook ? "Facebook" : "Instagram";
@@ -426,7 +477,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                             return {receipt};
                         }, {temporary: true});
                         return result === "foreground-busy" ? undefined : result;
-                    }, 75000);
+                    }, foregroundQueueTimeout);
                     checkStop();
                     if (!handoff) throw Error("Safari 暂时无法切到 " + site + " 上传控件，请重试该平台。");
                     submitted = handoff.receipt;
@@ -445,7 +496,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                             return {receipt};
                         }, {temporary: true});
                         return result === "foreground-busy" ? undefined : result;
-                    }, 90000);
+                    }, foregroundQueueTimeout);
                     checkStop();
                     if (!handoff) throw Error("Safari 暂时无法切到上传控件，请重试该平台。");
                     submitted = handoff.receipt;
@@ -460,7 +511,9 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                         return status === "wait" ? undefined : status;
                     }, 8000);
                 }
+                if (submitted === "transfer-lost") continue transfer;
                 if (submitted !== "submitted") throw Error("视频未传到投稿页，请核对 Safari 中的草稿。");
+                break;
             } catch (error) {
                 if (!stopRequested()) {
                     try { step(win, tab, "discard"); } catch (_) {}
@@ -469,8 +522,6 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
             } finally {
                 file.closeFile;
             }
-        } else if (status !== "submitted") {
-            throw Error("找不到视频上传控件，请检查 " + profile + " 的登录状态和投稿页。");
         }
 
         if (youtube && !canClose && draft.topics?.length) poll("caption-topics-retry");
@@ -564,7 +615,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                 (result === "ready" && captionPicker && draft.topics?.length && !captionTopicsChecked && !captionTopicWarning)) {
                 const applyTopics = () => {
                     try {
-                        addCaptionTopics();
+                        if (addCaptionTopics() === "yield") return "yield";
                         captionTopicsChecked = true;
                     } catch (error) {
                         checkStop();
@@ -577,6 +628,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                 };
                 const applied = overseas ? withForeground(applyTopics, {temporary: true}) : withEditor(applyTopics);
                 if (applied === "foreground-busy") delay(0.25);
+                if (applied === "yield") delay(0.6);
                 continue;
             }
             const douyinReview = draft.platform === "douyin" &&
@@ -819,6 +871,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
         const mode = readback ? "caption-topics-readback" : "caption-topics";
         let inputSource;
         let inputStarted = false;
+        const yieldAfter = Date.now() + 8000;
         const startNativeInput = () => {
             if (inputStarted) return;
             if (!waitFor(isCurrentCaptionTab, 2000, 0.1)) throw Error("Safari 投稿标签尚未获得焦点。");
@@ -828,7 +881,9 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
         let result;
         try {
             result = waitFor(() => {
-                const response = poll(mode);
+                // Give other uploads a turn only between completed queries, never with a live picker.
+                const canYield = foreground && overseas && !readback && Date.now() >= yieldAfter;
+                const response = poll(mode, canYield ? "yield-between-topics" : "");
                 const action = "caption-type ";
                 if (!readback && typeof response === "string" && response.startsWith(action)) {
                     startNativeInput();
@@ -843,6 +898,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
             }
         }
         checkStop();
+        if (result === "caption-topics-yield") return "yield";
         if (result === "caption-topics-ready") {
             topicSkips = [];
             return;
@@ -1016,7 +1072,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
         const covered = waitFor(() => withForeground(() => {
             uploadCovers();
             return true;
-        }, {temporary: true}) === true, 75000);
+        }, {temporary: true}) === true, foregroundQueueTimeout);
         checkStop();
         if (!covered) throw Error("Safari 忙于其他投稿，" + platform + " 封面未确认。");
     }

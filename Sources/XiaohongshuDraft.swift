@@ -259,7 +259,7 @@ extension DistributionJob {
     }
 
     @discardableResult
-    static func fillSafari(profile: SafariTarget, driver: URL, editor: URL, material: URL, token: String, opened: Bool = false, viewOnly: Bool = false, timeout: TimeInterval = 420, stopFile: URL? = nil, foregroundLock: URL? = nil, showInSafari: Bool = false) async throws -> SafariDraftResult {
+    static func fillSafari(profile: SafariTarget, driver: URL, editor: URL, material: URL, token: String, opened: Bool = false, viewOnly: Bool = false, timeout: TimeInterval = 420, stopFile: URL? = nil, foregroundLock: URL? = nil, showInSafari: Bool = false, receiptOnly: Bool = false) async throws -> SafariDraftResult {
         // Keep the payload off the command line. Only the local file paths reach osascript.
         try await Task.detached(priority: .userInitiated) {
             let log = material.deletingLastPathComponent().appendingPathComponent("safari-result.txt")
@@ -275,6 +275,7 @@ extension DistributionJob {
                 task.arguments?.append(foregroundLock?.path ?? "")
                 task.arguments?.append(showInSafari ? "foreground" : "background")
                 task.arguments?.append(Bundle.main.executableURL?.path ?? "")
+                if receiptOnly { task.arguments?.append("receipt-only") }
                 if FileManager.default.fileExists(atPath: stopFile.path) { throw CancellationError() }
             }
             task.standardInput = FileHandle.nullDevice
@@ -307,6 +308,12 @@ extension DistributionJob {
             if statusCode == "STOPPED" { throw CancellationError() }
             if let stopFile, FileManager.default.fileExists(atPath: stopFile.path), statusCode != "READY" {
                 throw DistributionError.message("Studio 已停止。Safari 未确认上传已取消，请检查该投稿页。")
+            }
+            // A silent driver exit can leave a complete editor behind. Probe the same draft once,
+            // without opening a tab, changing the form or replaying an upload.
+            if message.isEmpty, !receiptOnly, !viewOnly, let stopFile, driver.lastPathComponent == "video-draft.js" {
+                return try await DistributionJob.fillSafari(profile: profile, driver: driver, editor: editor,
+                    material: material, token: token, timeout: 25, stopFile: stopFile, receiptOnly: true)
             }
             if viewOnly && task.terminationStatus == 0 && ["DRAFT_MISSING", "PROFILE_WINDOW_MISSING"].contains(message) {
                 throw SafariDraftUnavailable()

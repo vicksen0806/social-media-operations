@@ -1,0 +1,156 @@
+const { strict: assert } = require('node:assert');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const source = fs.readFileSync(require('node:path').join(__dirname,'..','video-draft.js'), 'utf8');
+let active = false;
+let activeTab;
+const shown = [];
+const tabs = [];
+const tokens = {tiktok: 'a', youtube: 'b', instagram: 'c', facebook: 'd'};
+const port = {pendingPreview: false, allowBackground: false, instagramNeedsFocus: false, coverReceived: false};
+const events = [];
+function tabFor(address) {
+    let url = address;
+    return {
+        get url() { return () => url; },
+        set url(value) { url = value; },
+        index() { return tabs.indexOf(this) + 1; }
+    };
+}
+const host = {
+    tabs: Object.assign(() => tabs, {
+        push(tab) { tabs.push(tab); },
+        whose(filter) { return () => tabs.filter(tab => tab.url() === filter.url); }
+    }),
+    id: () => 1,
+    index: () => 1,
+    name: () => 'First Account — work',
+    get currentTab() { return () => activeTab; },
+    set currentTab(value) { shown.push(value.url()); activeTab = value; }
+};
+tabs.push(tabFor('https://example.test/'));
+activeTab = tabs[0];
+const safari = {
+    windows: Object.assign(() => [host], {id: () => [1], byId: () => host}),
+    Tab: ({url}) => tabFor(url),
+    frontmost: () => active,
+    activate() { active = true; },
+    doJavaScript(code, {in: tab}) {
+        const mode = code.includes('transfer.receive') ? 'chunk' : code.match(/,mode="([^"]+)"/)?.[1];
+        if (!mode) return true;
+        events.push([mode, tab.url(), tab === activeTab]);
+        if (mode === 'probe-reusable' || mode === 'probe') return 'other';
+        if (mode === 'begin') return 'transfer';
+        if (mode === 'chunk') return 'received';
+        if (mode === 'upload') {
+            port.pendingPreview = tab.url().includes('facebook.com') && !port.allowBackground && tab !== activeTab;
+            return 'submitted';
+        }
+        if (mode === 'facebook-handoff-ready' || mode === 'instagram-handoff-ready') return tab === activeTab ? 'available' : 'wait';
+        if (mode === 'instagram-upload-started') return 'available';
+        if (mode === 'facebook-upload-started') {
+            if (tab === activeTab) port.pendingPreview = false;
+            return port.pendingPreview ? 'wait' : 'available';
+        }
+        if (mode === 'verify-passive') {
+            if (tab.url().includes('instagram.com') && port.instagramNeedsFocus) return 'instagram-preview-stalled';
+            return port.pendingPreview ? 'editable' : 'ready';
+        }
+        if (mode === 'instagram-review-ready') {
+            if (tab === activeTab) port.instagramNeedsFocus = false;
+            return port.instagramNeedsFocus ? 'wait' : 'available';
+        }
+        if (mode === 'manual-post-ready' || mode === 'youtube-cover-step') return 'available';
+        if (mode === 'cover-begin') {
+            if (port.youtubeCoverMissing && tab.url().includes('studio.youtube.com')) return 'wait';
+            return port.coverReceived ? 'finish' : 'transfer 0';
+        }
+        if (mode === 'cover-chunk') return 'received';
+        if (mode === 'cover-upload') { port.coverReceived = true; return 'submitted'; }
+        if (mode === 'cover-check') {
+            if (!port.coverReceived) return 'unavailable';
+            if (port.wrong || (port.late && !port.final)) return 'wait';
+            port.accepted = true;
+            return 'accepted';
+        }
+        if (mode === 'cover-finish') return port.accepted ? 'confirmed' : 'wait';
+        if (mode === 'youtube-publish-screen') {port.final = true; return 'ready';}
+        return '';
+    }
+};
+function run(platform, presentation, token = tokens[platform], covers = []) {
+    let now = 0; port.accepted = port.coverReceived = port.final = false;
+    let read = false;
+    const payload = JSON.stringify({platform, size: 1, videoPath: '/media', body: 'Copy', fileName: 'test.mp4', covers});
+    const $ = () => ({writeToFileAtomicallyEncodingError() {}});
+    $.NSString = {stringWithContentsOfFileEncodingError: path => ({isNil: () => false, value: path === '/data' ? payload : ''})};
+    $.NSUTF8StringEncoding = 4;
+    $.NSFileManager = {defaultManager: {fileExistsAtPath: () => false}};
+    $.NSFileHandle = {
+        fileHandleForUpdatingAtPath: () => ({isNil: () => false, fileDescriptor: 1}),
+        fileHandleForReadingAtPath: () => ({isNil: () => false, readDataOfLength() {
+            const length = read ? 0 : 1;
+            read = true;
+            return {length, base64EncodedStringWithOptions: () => ({value: 'AA=='})};
+        }})
+    };
+    $.flock = (_,op) => op === 6 && now < (port.occupiedUntil || 0) ? 1 : 0;
+    const sandbox = { $, ObjC: {import() {}, unwrap: item => item.value, bindFunction() {}},
+        Application: () => safari, Date: {now:()=> now}, delay: seconds => {now += seconds * 1000;} };
+    return vm.runInNewContext(source + '\nrun(args)', {...sandbox,
+        args: ['/data', '/code/video-fill.js', token.repeat(64), 'First Account', 'normal', '/stop', '/lock', presentation]});
+}
+assert.equal(run('tiktok', 'foreground'), 'READY');
+assert.match(activeTab.url(), /tiktokstudio/);
+const primary = activeTab;
+assert.equal(run('youtube', 'background'), 'READY');
+assert.equal(run('instagram', 'background'), 'READY');
+assert.equal(run('facebook', 'background'), 'READY');
+assert.equal(activeTab, primary);
+assert.equal(shown.length, 5);
+const uploads = events.filter(([mode])=>mode === 'upload');
+assert.equal(uploads.length, 4);
+assert.deepEqual(uploads.map(row=>row[2]), [true, false, true, true]);
+assert.equal(run('facebook', 'background', 'e'), 'READY');
+assert.equal(activeTab, primary);
+assert.equal(events.filter(([mode, url])=>mode==='upload' && url.includes('facebook.com')).length, 2);
+assert.equal(shown.at(-1), primary.url());
+assert.equal(shown.length, 7);
+port.instagramNeedsFocus = true;
+assert.equal(run('instagram', 'background','f'), 'READY');
+assert.equal(activeTab, primary);
+assert.equal(events.filter(([mode])=>mode==='instagram-review-ready').length, 1);
+assert.equal(run('facebook', 'background', '9', [{ratio:'9:16', bytes:'AA=='}]), 'READY');
+assert.equal(activeTab, primary);
+assert.deepEqual(events.filter(([mode])=>mode==='cover-upload').map(row=>row[2]), [true]);
+port.youtubeCoverMissing = true;
+assert.equal(run('youtube', 'background', '8', [{ratio:'9:16', bytes:'AA=='}]), 'REVIEW_COVER');
+assert.equal(events.some(([mode])=>/^(?:post|publish|submit)$/.test(mode)), false);
+console.log('PASS: first-tab focus, all four handoffs, Facebook foreground handoff and immediate focus restore, one Instagram preview wake, focused Facebook cover handoff, no duplicate handoff, and no final submit.');
+
+console.log('PASS: YouTube publication-ready is READY when scheduling is off; a missing cover remains REVIEW_COVER.');
+
+port.youtubeCoverMissing = false;
+for (const [token,late,wrong] of [['1',false,false],['2',true,false],['3',true,true]]) {
+    port.late = late; port.wrong = wrong;
+    const offset = events.length;
+    assert.equal(run('youtube','background',token,[{ratio:'9:16',bytes:'AA=='}]), wrong ? 'REVIEW_COVER':'READY');
+    const steps=events.slice(offset);
+    assert.equal(steps.filter(row=>row[0]==='cover-upload').length,1);
+    assert.ok(steps.find(row=>row[0]==='cover-upload')[2]);
+    assert.equal(activeTab,primary);
+    assert.equal(steps.some(([m])=>/^(?:post|publish|submit)$/.test(m)),false);
+}
+console.log('PASS: early, late and wrong YouTube images, exactly one upload with focus restored');
+
+// A sibling can hold the Safari lock longer than the old 75-second cutoff.
+// The cover must be confirmed before the driver leaves Details for Visibility.
+port.occupiedUntil = 180000;
+port.late = port.wrong = false;
+const start = events.length;
+assert.equal(run('youtube','background','4',[{ratio:'9:16',bytes:'AA=='}]),'READY');
+const retried=events.slice(start).map(([mode])=>mode);
+assert.equal(retried.filter(m=>m==='cover-upload').length,1);
+assert.equal(retried.filter(m=>m==='upload').length,1);
+assert.ok(retried.indexOf('cover-upload')<retried.indexOf('youtube-publish-screen'));
+assert.equal(activeTab,primary);

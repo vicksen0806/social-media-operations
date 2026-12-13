@@ -86,10 +86,6 @@
         return finished ? "available" : "wait";
     }
     if (mode === "instagram-cover-step") return ["edit", "编辑"].includes(overseas?.instagramStep()?.heading) ? "available" : "wait";
-    if (mode === "instagram-handoff-ready") {
-        return draft.platform === "instagram" && saved === "transferring" && activePage() &&
-            window[stateKey]?.token === token && window[stateKey].input?.isConnected ? "available" : "wait";
-    }
     if (mode === "instagram-upload-started") {
         return saved === "submitted" && ["crop", "裁切", "裁剪", "edit", "编辑"].includes(overseas?.instagramStep()?.heading)
             ? "available" : "wait";
@@ -1229,6 +1225,10 @@
             ([...item.querySelectorAll("[title]")].some(node => names.includes(normalize(node.title))) ||
                 (item.innerText || "").split(/\r?\n/).some(line => names.includes(normalize(line)))));
     };
+    if (mode === "instagram-handoff-ready") {
+        return draft.platform === "instagram" && saved === "transferring" && activePage() && fileInput()
+            ? "available" : "wait";
+    }
     if (mode === "domestic-upload-focus") {
         return foregroundIntake && activePage() && fileInput() ? "available" : "wait";
     }
@@ -1240,7 +1240,12 @@
         return accepted ? "available" : "wait";
     }
 
-    if (mode === "begin") {
+    const occupied = input => input.files.length || getText(one(spec.body)) || getText(spec.title && one(spec.title)) ||
+        (draft.platform === "x" && find(spec.media).some(node => node.childElementCount));
+    if (mode === "begin" || mode === "resume-transfer") {
+        if (mode === "resume-transfer" && (saved !== "transferring" || (state && state.token !== token))) {
+            return "transfer-changed";
+        }
         if (saved === "ready") return "submitted";
         if (saved === "submitted") {
             // Beta 4 marked the outer control as submitted even when no file reached the uploader.
@@ -1255,16 +1260,14 @@
         if (!input || douyinPost) {
             return overseas && !editor ? "open-composer" : "wait";
         }
-        if (input.files.length || getText(editor) || getText(spec.title && one(spec.title)) ||
-            (draft.platform === "x" && find(spec.media).some(node => node.childElementCount))) {
+        if (occupied(input)) {
             throw Error("当前投稿页已有内容，请在 Safari 核对，Studio 已保留原内容。");
         }
         store("transferring");
-        const transfer = {token, input, chunks: [], size: 0};
+        // Uploaders can remount while Safari is receiving bytes. Keep the buffer independent of the DOM.
+        const transfer = {token, chunks: [], size: 0};
         transfer.receive = value => {
-            if (window[stateKey] !== transfer || sessionStorage.getItem(key) !== "transferring" || (!foregroundIntake && !input.isConnected)) {
-                throw Error("投稿页已刷新，请重试。");
-            }
+            if (window[stateKey] !== transfer || sessionStorage.getItem(key) !== "transferring") return "transfer-lost";
             const bytes = decode(value);
             transfer.size += bytes.length;
             if (transfer.size > draft.size) throw Error("视频读取大小与原文件不符。");
@@ -1277,16 +1280,20 @@
         return "transfer";
     }
     if (mode === "discard") {
-        if (state?.token === token) delete window[stateKey];
-        if (saved === "transferring") sessionStorage.removeItem(key);
+        if (saved === "transferring" && state?.token === token && state.receive) {
+            delete window[stateKey];
+            sessionStorage.removeItem(key);
+        }
         return "discarded";
     }
     if (mode === "chunk" || mode === "upload") {
-        if (state?.token !== token || saved !== "transferring") throw Error("投稿页已刷新，请重试。");
+        if (saved !== "transferring" || (state && state.token !== token)) return "wait";
+        if (!state?.receive) return "transfer-lost";
         if (mode === "chunk") return state.receive(chunk);
-        const input = foregroundIntake ? fileInput() : state.input;
-        if ((foregroundIntake && !activePage()) || state.size !== draft.size || !input?.isConnected || input.files.length ||
-            getText(one(spec.body)) || getText(spec.title && one(spec.title))) {
+        // Resolve the unique video picker again immediately before dispatch. Only a pre-dispatch miss can wait.
+        const input = fileInput();
+        if (!input?.isConnected || (foregroundIntake && !activePage())) return "upload-wait";
+        if (state.size !== draft.size || occupied(input)) {
             throw Error("上传控件或草稿已有变化，请在 Safari 核对。");
         }
         const data = new DataTransfer();
@@ -1324,12 +1331,13 @@
     }
 
     const verifyPassively = mode === "verify-passive";
-    if ((!verifyPassively && !["verify", "copy-diagnostics", "caption-topics", "caption-topics-readback",
+    if ((!verifyPassively && !["verify", "final-receipt", "copy-diagnostics", "caption-topics", "caption-topics-readback",
         "caption-topics-restore", "caption-topics-keyboard-target", "caption-topics-picker-target", "caption-topics-retry"].includes(mode)) || !submitted) return "wait";
     const title = spec.title && (draft.platform === "bilibili" && one('input[placeholder="请输入稿件标题"]') || one(spec.title));
     const editor = draft.platform === "facebook"
         ? overseas.facebookComposer(["reel settings"]) && one(spec.body + ', [contenteditable="true"][aria-label*="Reel description" i]')
         : one(spec.body);
+    if (mode === "final-receipt" && (state?.token !== token || draft.schedule || !editor)) return "wait";
     const fields = window[stateKey] ||= {token};
     const facebook = draft.platform === "facebook";
     const captionPicker = ["x", "tiktok", "instagram", "youtube", "facebook"].includes(draft.platform);
@@ -1356,8 +1364,12 @@
         if (!flow && comparableBody(current) === comparableBody(draft.body)) return "caption-topics-ready";
         if (!flow || (mode === "caption-topics-readback" && !flow.complete)) return "wait";
         if (mode === "caption-topics-restore") return captionTopics.restore(editor, captionPlan, flow, current);
-        return captionTopics.step(editor, captionPlan, flow, current, {platform: draft.platform, visible, enabled,
+        const before = flow.index || 0;
+        const status = captionTopics.step(editor, captionPlan, flow, current, {platform: draft.platform, visible, enabled,
             nativeTyping: draft.platform === "tiktok"});
+        if (mode === "caption-topics" && status === "wait" && flow.index > before && !flow.pending &&
+            flow.index < captionPlan.steps.length && chunk === "yield-between-topics") return "caption-topics-yield";
+        return status;
     }
     const copyDiagnostics = () => {
         const warnings = [];
@@ -1389,6 +1401,23 @@
         if (alert) warnings.push(alert);
         return [...new Set(warnings)].join(" · ");
     };
+    if (mode === "final-receipt") {
+        // Recover only from an independently verifiable final composer. No editor interaction.
+        const ready = draft.platform === "tiktok" ? overseas.tiktokUploadReady() :
+            draft.platform === "instagram" ? overseas.instagramReviewReady() :
+            facebook && overseas.facebookPreviewReady() && overseas.manualPost();
+        if (!ready || copyDiagnostics() || window.__studioNativeSchedule) return "wait";
+        const flow = fields.captionTopicFlow;
+        if (captionPlan && !flow?.complete) return "wait";
+        const expected = captionPlan ? flow.expected : draft.body;
+        if (!expected || comparableBody(getText(editor)) !== comparableBody(expected)) return "wait";
+        if (captionPlan && (facebook || draft.platform === "tiktok")) {
+            const linked = captionTopics.nativeNames(editor, draft.platform);
+            if (flow.used.some(tag => !linked.includes(topicMatching.folded(tag)))) return "wait";
+        }
+        return "confirmed " + JSON.stringify({notes: flow?.notes || [], skips: flow?.missing || [],
+            cover: !draft.covers.length || !!fields.overseasCover?.confirmed});
+    }
     if (mode === "copy-diagnostics") return copyDiagnostics();
     if (!editor || (spec.title && !title)) {
         if (overseas && ["instagram", "facebook"].includes(draft.platform) &&

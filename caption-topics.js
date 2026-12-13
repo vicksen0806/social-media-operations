@@ -473,5 +473,5 @@ const captionTopics = (() => {
         return second >= 0 && onlyTags(text.slice(lead.length, second)) && onlyTags(text.slice(second + lead.length));
     }
 
-    return {plan, step, compare, restore, repeatsLead, writeDraftEditor, keyboardTarget, pickerTarget};
+    return {plan, step, compare, restore, nativeNames, repeatsLead, writeDraftEditor, keyboardTarget, pickerTarget};
 })();
