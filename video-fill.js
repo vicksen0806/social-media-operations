@@ -86,6 +86,14 @@
         return finished ? "available" : "wait";
     }
     if (mode === "instagram-cover-step") return ["edit", "编辑"].includes(overseas?.instagramStep()?.heading) ? "available" : "wait";
+    if (mode === "instagram-handoff-ready") {
+        return draft.platform === "instagram" && saved === "transferring" && activePage() &&
+            window[stateKey]?.token === token && window[stateKey].input?.isConnected ? "available" : "wait";
+    }
+    if (mode === "instagram-upload-started") {
+        return saved === "submitted" && ["crop", "裁切", "裁剪", "edit", "编辑"].includes(overseas?.instagramStep()?.heading)
+            ? "available" : "wait";
+    }
     if (mode === "facebook-handoff-ready") {
         return draft.platform === "facebook" && saved === "transferring" &&
             document.visibilityState === "visible" && document.hasFocus() &&

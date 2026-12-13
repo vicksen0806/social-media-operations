@@ -130,6 +130,19 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
     });
     const stateKey = "__studioVideoDraft";
     const config = JSON.stringify({draft: metadata, token, marker, stateKey, base});
+    // A timeout means the reply was lost, not that Safari cancelled the command.
+    // Retry only observations. For edits, recover the exact reply from this draft.
+    const retryableReads = new Set(["verify-passive", "cover-available", "tiktok-cover-step",
+        "instagram-cover-step", "instagram-review-ready", "youtube-cover-step", "youtube-review-resume",
+        "manual-post-ready", "copy-diagnostics", "topic-notes", "caption-topic-skips",
+        "submission", "schedule-status", "schedule-diagnostics", "facebook-upload-started",
+        "domestic-upload-started", "instagram-upload-started", "instagram-handoff-ready", "facebook-handoff-ready", "bilibili-tags-receipt"]);
+    const trackedEdits = new Set(["verify", "advance-composer", "instagram-retry-intake",
+        "upload", "cover-upload", "cover-check", "cover-finish", "caption-topics", "topics", "bilibili-tags"]);
+    const runId = token + "." + Date.now() + "." + Math.random();
+    let invocation = 0, foregroundHeld = false;
+    const timedOut = error => Number(error.errorNumber ?? error.number) === -1712 ||
+        /AppleEvent timed out|\(-1712\)/i.test(error.message || "");
     function step(win, tab, mode, chunk = "") {
         // The receiver is installed only in this tab, for this draft, until upload starts.
         // Avoid retransmitting and evaluating all of the editor code for every video chunk.
@@ -144,7 +157,36 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
             ";const overseasControls=(" + overseasSource + ");const nativeSchedule=(" +
             (mode === "schedule" || mode === "schedule-available" ? scheduleSource : "null") +
             ");" + matchingSource + "\n" + captionSource + "\nreturn (" + script + "\n); } catch (e) { return 'ERROR ' + e.message; } })()";
-        const result = safari.doJavaScript(code, {in: tab});
+        const id = trackedEdits.has(mode) ? JSON.stringify(runId + "." + ++invocation) : null;
+        const request = id ? "(()=>{const result=" + code + ";if(sessionStorage.getItem(" +
+            JSON.stringify(stateKey + "." + token) + "))window.__studioVideoReply={id:" + id +
+            ",result};return result})()" : code;
+        let result;
+        try { result = safari.doJavaScript(request, {in: tab}); }
+        catch (error) {
+            if (!timedOut(error) || (!id && !retryableReads.has(mode))) throw error;
+            checkStop();
+            const recover = () => {
+                checkStop();
+                if (!belongs(win) || !onComposer(tab.url() || "") ||
+                    win.currentTab().index() !== tab.index() || step(win, tab, "probe") !== "owned") {
+                    throw Error("Safari 投稿页已切换，已停止回读。");
+                }
+                if (!id) return {value: safari.doJavaScript(code, {in: tab})};
+                const reply = safari.doJavaScript("(()=>{const r=window.__studioVideoReply;return r?.id===" +
+                    id + "?JSON.stringify(r):''})()", {in: tab});
+                if (!reply) throw Error("Safari 超时且未确认上一步，已保留草稿，请核对。");
+                return {value: JSON.parse(reply).result};
+            };
+            showStage("等待 Safari 响应并复查草稿");
+            const check = foregroundHeld ? recover() : waitFor(() => {
+                const response = withForeground(recover, {temporary: true});
+                return response === "foreground-busy" ? undefined : response;
+            }, 75000, 0.25);
+            checkStop();
+            if (!check) throw Error("Safari 尚未恢复响应，请核对现有草稿。");
+            result = check.value;
+        }
         if (typeof result === "string" && result.startsWith("ERROR ")) throw Error(result.slice(6));
         return result;
     }
@@ -155,7 +197,8 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
         if (exact) return exact;
         const probe = facebook && checkReusable ? "probe-reusable" : "probe";
         return (ifPresent(() => window.tabs()) || []).find(item => ifPresent(() =>
-            onComposer(item.url() || "") && step(window, item, probe) === "owned"
+            onComposer(item.url() || "") && (!(item.url() || "").includes("#studio-video-") ||
+                item.url().endsWith(marker)) && step(window, item, probe) === "owned"
         ));
     }
 
@@ -261,8 +304,10 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                 if (opening) return;
                 throw Error("Safari 投稿标签页已关闭或切换，请核对草稿后重试。");
             }
+            foregroundHeld = true;
             return action();
         } finally {
+            foregroundHeld = false;
             try {
                 if (previous) ifPresent(() => {
                     if (!safari.frontmost() || win.index() !== 1 || win.currentTab().index() !== previous.workingIndex) return;
@@ -365,24 +410,25 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                 if (Number(file.readDataOfLength(1).length)) throw Error("原视频大小有变化，请重新选择。");
                 const handOff = () => ifPresent(() => step(win, tab, "upload"));
                 let submitted;
-                if (facebook) {
-                    // Safari needs an active renderer when Facebook receives the drop.
+                if (facebook || draft.platform === "instagram") {
+                    const site = facebook ? "Facebook" : "Instagram";
+                    // Keep the renderer active during video handoff and initial preview.
                     // Release the foreground as soon as the preview starts, while all uploads continue.
                     const handoff = waitFor(() => {
                         const result = withForeground(() => {
-                            if (!waitFor(() => poll("facebook-handoff-ready") === "available", 3500)) {
-                                throw Error("Facebook 投稿页未能取得焦点，请核对 Safari 后重试。");
+                            if (!waitFor(() => poll(draft.platform + "-handoff-ready") === "available", 3500)) {
+                                throw Error(site + " 投稿页未能取得焦点，请核对 Safari 后重试。");
                             }
                             const receipt = handOff();
                             if (receipt === "submitted") {
-                                waitFor(() => poll("facebook-upload-started") === "available", 5000);
+                                waitFor(() => poll(draft.platform + "-upload-started") === "available", 5000);
                             }
                             return {receipt};
                         }, {temporary: true});
                         return result === "foreground-busy" ? undefined : result;
                     }, 75000);
                     checkStop();
-                    if (!handoff) throw Error("Safari 暂时无法切到 Facebook 上传控件，请重试该平台。");
+                    if (!handoff) throw Error("Safari 暂时无法切到 " + site + " 上传控件，请重试该平台。");
                     submitted = handoff.receipt;
                 } else if (foregroundIntake) {
                     const handoff = waitFor(() => {
@@ -434,7 +480,6 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
         let instagramCoverChecked = false;
         let instagramFocused = false;
         let instagramPreviewFocused = false;
-        let facebookPreviewFocused = false;
         let captionTopicsChecked = false;
         let captionTopicWarning = null;
         const earlyTasks = draft.platform === "x" || overseas ? [] : [
@@ -468,17 +513,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                 }, {temporary: true});
                 if (covered === "foreground-busy") { delay(0.25); continue; }
             }
-            let result;
-            try { result = poll("verify-passive"); }
-            catch (error) {
-                checkStop();
-                if (!facebook || facebookPreviewFocused ||
-                    !(Number(error.errorNumber ?? error.number) === -1712 || /timed out/i.test(error.message))) throw error;
-                result = withForeground(() => {
-                    facebookPreviewFocused = true;
-                    return poll("verify-passive");
-                }, {temporary: true});
-            }
+            let result = poll("verify-passive");
             if (result === "instagram-intake-stalled") {
                 if (!instagramFocused) {
                     withForeground(() => {
@@ -534,8 +569,8 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                     } catch (error) {
                         checkStop();
                         captionTopicWarning = error.message;
-                        if (draft.platform === "tiktok" && captionTopicWarning) {
-                            waitFor(() => poll("caption-topics-restore") === "caption-topics-restored", 2500, 0.15);
+                        if (!waitFor(() => poll("caption-topics-restore") === "caption-topics-restored", 2500, 0.15)) {
+                            throw error;
                         }
                     }
                     return true;
@@ -676,6 +711,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
             scheduleReceipt = poll("schedule-diagnostics");
         }
         topicWarning ||= checkBilibiliTags();
+        if (topicWarning) showStage("核对平台话题");
         const warnings = [pageWarning && "Safari 页面回读 · " + pageWarning, topicWarning].filter(Boolean).join(" · ");
         if (draft.schedule) {
             if (warnings) throw Error(warnings + (scheduled === "SCHEDULE_FIELDS"
@@ -716,6 +752,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
             }
             const reviewWarning = review === "audience" ? "请在 Safari 选择 YouTube 视频受众。" :
                 review !== "ready" ? "YouTube 发布确认页尚未就绪。" : "";
+            if (topicWarning) showStage("核对平台话题");
             if (reviewWarning || warnings) throw Error([reviewWarning, coverWarning(), warnings].filter(Boolean).join(" · "));
             return needsCoverReview ? "REVIEW_COVER" : "READY";
         }
@@ -818,7 +855,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
         if ((!result || result === "caption-topics-copy-changed") && !readback) {
             const restored = waitFor(() => {
                 const response = poll("caption-topics-restore");
-                return response === "caption-topics-restored" || response === "caption-topics-copy-changed";
+                return response === "caption-topics-restored" || response === "caption-topics-copy-changed" ? response : undefined;
             }, 2200, 0.25);
             checkStop();
             if (restored === "caption-topics-restored") {

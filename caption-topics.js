@@ -323,7 +323,7 @@ const captionTopics = (() => {
                 if (!edit(editor, next.prefix + next.query)) {
                     if (!nativeTyping && platform !== "instagram") return "wait";
                     const command = prepareKeyboardQuery(editor, flow, text, next.prefix + next.query, {platform, visible, enabled});
-                    if (command.startsWith("caption-type ")) flow.pending = {prefix, original, query: next.query, at: Date.now(), nativeRetry: true};
+                    if (command.startsWith("caption-type ")) flow.pending = {prefix, original, query: next.query, at: Date.now()};
                     return command;
                 }
             }
@@ -361,15 +361,6 @@ const captionTopics = (() => {
             delete pending.splitQuery;
             pending.at = now;
             return "wait";
-        }
-        if (pending.retryAfterErase) {
-            if (actual !== compare(flow.expected)) return elapsed < 2000 ? "wait" : "caption-topics-copy-changed";
-            const command = prepareKeyboardQuery(editor, flow, text, next.prefix + pending.query, {platform, visible, enabled});
-            if (command.startsWith("caption-type ")) {
-                delete pending.retryAfterErase;
-                pending.at = now;
-            }
-            return command;
         }
         if (pending.selected) {
             const expected = pending.prefix + "#" + pending.selected.name;
@@ -409,23 +400,17 @@ const captionTopics = (() => {
             if (candidate.node.isConnected !== false) candidate.node.click();
             return "wait";
         }
-        const pasteFirst = platform === "instagram";
+        const retryLastCharacter = ["instagram", "tiktok", "youtube"].includes(platform);
         const shortened = topicMatching.folded(next.name) !== topicMatching.folded(pending.query);
         const wait = shortened ? 2200 : platform === "x" ? 1750 :
-            platform === "tiktok" || platform === "youtube" || pasteFirst ? 5700 : 3600;
-        if (platform === "youtube" && !shortened && !pending.splitRetried && !rows.length && elapsed >= 1700) {
-            // Studio can ignore a whole hashtag inserted at once. Give its textbox a separate final character edit.
-            const last = Array.from(pending.query).at(-1);
+            retryLastCharacter ? 5700 : 3600;
+        if (retryLastCharacter && !shortened && !pending.splitRetried && !rows.length && elapsed >= 1700) {
+            // An empty list is not an input failure. Wake the picker inside the editor without OS keystrokes.
+            const last = pending.query.slice(1 + (topicMatching.nextQuery(pending.query.slice(1), pending.query) || "").length);
             if (!edit(editor, "", last)) return "wait";
             pending.splitQuery = {partial: pending.query.slice(0, -last.length), last};
             pending.splitRetried = true;
             pending.at = now;
-            return "wait";
-        }
-        if ((pasteFirst || (nativeTyping && tiktokHashtagButton(editor, visible, enabled))) &&
-            !shortened && !pending.nativeRetry && !rows.length && elapsed >= 1700) {
-            if (!edit(editor, "", pending.query)) return "wait";
-            flow.pending = {...pending, at: now, nativeRetry: true, retryAfterErase: true};
             return "wait";
         }
         const lookupEnded = pending.create && stable && elapsed >= 1750 || elapsed >= wait;
@@ -439,7 +424,7 @@ const captionTopics = (() => {
                 return "caption-topics-copy-changed";
             }
             flow.pending = {prefix: pending.prefix, original: pending.original, previous: typed,
-                query, at: now, sawOptions: pending.sawOptions, nativeRetry: pending.nativeRetry,
+                query, at: now, sawOptions: pending.sawOptions,
                 splitRetried: pending.splitRetried, createSeen: pending.createSeen || pending.create};
             return "wait";
         }
@@ -474,7 +459,8 @@ const captionTopics = (() => {
             return "caption-topics-copy-changed";
         }
         flow.expected = expected;
-        flow.missing = (flow.missing || []).concat(remaining.map(step => topicMatching.skipped(step.name, [])));
+        flow.missing = (flow.missing || []).concat(remaining.map((step, i) => "#" + step.name +
+            (i === 0 ? "（话题输入中断，未完成核对）" : "（上一步中断，尚未搜索）")));
         flow.complete = true;
         return "wait";
     }

@@ -66,3 +66,57 @@ test("one grapheme per step, never a blank search",()=>{
     assert.equal(topicMatching.nextQuery("aé","aé"),"a");
     assert.equal(topicMatching.nextQuery("𠀀","𠀀"),null);
 });
+
+for (const platform of ["tiktok", "instagram"]) {
+    test(platform+" keeps seven topics when a delayed picker appears without keyboard permission", () => {
+        const tags = platform === "tiktok"
+            ? "webdesign portfoliowebsite aiwebdesign nocode designinspo retrowebdesign personalbrand".split(" ")
+            : "portfoliowebsite webdesigninspo aiagent creatorportfolio minimaldesign retrodesktop webdesigntrends".split(" ");
+        const body = "Intro " + tags.map(tag => "#"+tag).join(" ");
+        const plan = captionTopics.plan(body, tags, false, true);
+        const flow = {}, confirmed = [];
+        const button = {innerText:"Hashtags", getAttribute:()=>null, click(){assert.fail("unnecessary system picker")}};
+        let rows = [], status;
+        const doc = {defaultView:{MouseEvent:class{},Event:class{}},execCommand:()=>false,
+            querySelectorAll:()=>rows, hasFocus:()=>true};
+        const editor = {
+            ownerDocument:doc, value:"Intro", parentElement:{querySelectorAll:()=>[button]},
+            focus(){doc.activeElement=this}, blur(){doc.activeElement=null},
+            getAttribute:()=>null, closest:()=>null, matches:()=>platform==="tiktok",
+            querySelectorAll:()=>confirmed.map(name=>({textContent:"#"+name})),
+            setSelectionRange(start,end){this.selectionStart=start;this.selectionEnd=end},
+            setRangeText(text,start,end){this.value=this.value.slice(0,start)+text+this.value.slice(end)},
+            dispatchEvent(){}
+        };
+        let split = false;
+        for (now=0; now<90000; now+=300) {
+            const pending = flow.pending, tag = tags[flow.index];
+            split ||= !!pending?.splitQuery;
+            rows = pending && !pending.selected && (flow.index!==4 || pending.splitRetried && !pending.splitQuery) ? [{
+                innerText:"#"+tag+"\n10K posts", localName:"div", matches:()=>true, isConnected:true,
+                querySelectorAll:()=>[], dispatchEvent(){}, click(){confirmed.push(tag);rows=[]}
+            }] : [];
+            status=captionTopics.step(editor,plan,flow,editor.value,{platform,visible:()=>true,enabled:()=>true,nativeTyping:platform==="tiktok"});
+            if(status!=="wait")break;
+        }
+        assert.equal(status,"caption-topics-ready");
+        assert.equal(split,true);
+        assert.deepEqual(confirmed,tags);
+        assert.equal(editor.value,body);
+        assert.equal(flow.missing.length,0);
+    });
+}
+
+test("interrupted search preserves previous tags and distinguishes unattempted tags",()=>{
+    const plan=captionTopics.plan("Intro #one #two #three",["one","two","three"],false,true);
+    const flow={expected:"Intro #one",index:1,used:["one"],pending:{prefix:"Intro #one ",query:"#two"}};
+    const doc={execCommand:()=>false,defaultView:{Event:class{}}};
+    const editor={ownerDocument:doc,value:"Intro #one ",focus(){doc.activeElement=this},blur(){},
+        setSelectionRange(){},setRangeText(value){this.value+=value},dispatchEvent(){}};
+    assert.equal(captionTopics.restore(editor,plan,flow,editor.value),"wait");
+    assert.equal(captionTopics.restore(editor,plan,flow,editor.value),"caption-topics-restored");
+    assert.equal(editor.value.trim(),"Intro #one");
+    assert.match(flow.missing[0],/^#two.*输入中断/);
+    assert.match(flow.missing[1],/^#three.*尚未搜索/);
+    assert.doesNotMatch(flow.missing.join(""),/未找到/);
+});
