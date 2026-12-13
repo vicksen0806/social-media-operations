@@ -138,7 +138,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
     // Retry only observations. For edits, recover the exact reply from this draft.
     const retryableReads = new Set(["verify-passive", "cover-available", "tiktok-cover-step",
         "instagram-cover-step", "instagram-review-ready", "youtube-cover-step", "youtube-review-resume",
-        "manual-post-ready", "copy-diagnostics", "topic-notes", "caption-topic-skips",
+        "manual-post-ready", "saved-cover-receipt", "reel-review-status", "copy-diagnostics", "topic-notes", "caption-topic-skips",
         "submission", "schedule-status", "schedule-diagnostics", "facebook-upload-started",
         "domestic-upload-started", "instagram-upload-started", "instagram-handoff-ready", "facebook-handoff-ready", "bilibili-tags-receipt"]);
     const trackedEdits = new Set(["verify", "advance-composer", "instagram-retry-intake",
@@ -384,27 +384,89 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
             }, foregroundQueueTimeout, 0.25);
             checkStop();
         }
-        let readyDeadline = Date.now() + 45000;
+        const tiktokIntake = draft.platform === "tiktok";
+        // Several simultaneous video uploads can delay even the first HTML
+        // body. Keep checking the original page; never create a second draft.
+        const intakeBudget = tiktokIntake ? 180000 : 45000;
+        const intakeStart = Date.now();
+        let readyDeadline = intakeStart + intakeBudget;
         let retriedLoad = false, emptySince;
+        let wakeAt = intakeStart + 5000;
+        let queueRemaining = foregroundQueueTimeout;
+        let retryScreenAt, retryCount = 0;
         const youtubeFocusAfter = Date.now() + 5000;
         let youtubeFocused = false;
         while (!foregroundIntake && Date.now() < readyDeadline) {
             checkStop();
             checkLogin();
             status = poll("begin");
-            if (status === "tiktok-empty-page" && draft.platform === "tiktok") {
-                emptySince ??= Date.now();
-                if (Date.now() - emptySince >= 8000) {
-                    if (retriedLoad) throw Error("TikTok 投稿页仍为空白，尚未传送视频。请稍后重试。");
-                    retriedLoad = true;
-                    showStage("重新加载 TikTok 空白投稿页");
-                    if (poll("retry-empty-page") === "reloading") readyDeadline = Date.now() + 45000;
+            if (ready(status)) break;
+            if (tiktokIntake) {
+                const elapsed = Date.now() - intakeStart;
+                if (status === "tiktok-load-error" && canClose) {
+                    retryScreenAt ??= Date.now();
+                    if (Date.now() - retryScreenAt >= (retryCount ? 12000 : 1500)) {
+                        if (retryCount >= 2) throw Error("TikTok 仍提示 Something went wrong，尚未传送视频，请在 Safari 检查网络后重试。");
+                        checkStop();
+                        if (poll("retry-tiktok-page") === "retrying") {
+                            retryCount++;
+                            showStage("TikTok 页面加载失败，正在重试 " + retryCount + "/2");
+                            readyDeadline = Date.now() + intakeBudget;
+                            wakeAt = Date.now() + 5000;
+                        }
+                        retryScreenAt = undefined;
+                    }
                     emptySince = undefined;
+                    delay(0.5);
+                    continue;
                 }
-                delay(0.3);
+                retryScreenAt = undefined;
+                const progress = status === "tiktok-loading" ? "等待 TikTok 加载页面" :
+                    status === "tiktok-empty-page" ? "等待 TikTok 显示投稿页" : "等待 TikTok 视频上传控件";
+                showStage(progress + " · " + Math.floor(elapsed / 1000) + " 秒");
+                // Safari may defer mounting the picker in a background tab.
+                // Poll normally while a sibling owns the foreground. Never
+                // repeat begin after it has allocated the transfer buffer.
+                if (Date.now() >= wakeAt) {
+                    const queuedAt = Date.now();
+                    const focused = withForeground(() => {
+                        showStage("前台核对 TikTok 上传控件");
+                        waitFor(() => {
+                            checkLogin();
+                            status = ifPresent(() => step(win, tab, "begin"));
+                            return ready(status);
+                        }, elapsed < 45000 ? 2000 : 6000, 0.35);
+                        return true;
+                    }, {temporary: true});
+                    if (ready(status)) break;
+                    if (focused === "foreground-busy") {
+                        delay(0.3);
+                        const queued = Date.now() - queuedAt;
+                        queueRemaining -= queued;
+                        if (queueRemaining <= 0) throw Error("Safari 忙于其他投稿，TikTok 尚未传送视频。");
+                        readyDeadline += queued;
+                        emptySince = undefined;
+                        continue;
+                    }
+                    wakeAt = Date.now() + 15000;
+                }
+                // Only a persistently empty, fully loaded, newly opened tab is
+                // eligible for one reload. Give the next document its full budget.
+                if (canClose && !retriedLoad && status === "tiktok-empty-page") {
+                    emptySince ??= Date.now();
+                    if (Date.now() - emptySince >= 12000) {
+                        if (poll("retry-empty-page") === "reloading") {
+                            retriedLoad = true;
+                            showStage("等待 TikTok 投稿页重新加载");
+                            readyDeadline = Date.now() + intakeBudget;
+                            wakeAt = Date.now() + 5000;
+                        }
+                        emptySince = undefined;
+                    }
+                } else emptySince = undefined;
+                delay(elapsed < 15000 ? 0.3 : 0.75);
                 continue;
             }
-            emptySince = undefined;
             if (status === "instagram-load-error") {
                 const failure = "Instagram 投稿页加载失败，尚未传送视频。请稍后重试。";
                 if (!canClose || retriedLoad || draft.platform !== "instagram") throw Error(failure);
@@ -439,6 +501,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
         }
         if (status === "ready") return "READY";
         if (status !== "transfer" && status !== "submitted") {
+            if (tiktokIntake) throw Error("等待 TikTok 视频上传控件超时，尚未传送视频。请在 Safari 核对当前投稿页。");
             throw Error("找不到视频上传控件，请检查 " + profile + " 的登录状态和投稿页。");
         }
         // Only restart local buffering on explicit loss before dispatch. A lost upload reply is never replayed.
@@ -703,6 +766,27 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                             uploadCovers();
                         }
                     }
+                    // Saving a thumbnail can replace the entire editor for a
+                    // few seconds. Wait for its return before reading topics.
+                    if (facebook || (instagram && result === "ready")) {
+                        const problem = checkReelReview();
+                        if (problem) {
+                            const notes = draft.topics?.length && poll("topic-notes");
+                            if (notes) topicNotes = JSON.parse(notes);
+                            const warnings = [problem, topicWarning, needsCoverReview && "9:16 自定义封面未确认",
+                                poll("copy-diagnostics")].filter(Boolean);
+                            throw Error(warnings.join(" · ") + "，请在 Safari 核对。");
+                        }
+                    }
+                    if (needsCoverReview && (facebook || tiktok)) {
+                        showStage("核对已保存的封面");
+                        const receipt = waitFor(() => {
+                            const status = poll("saved-cover-receipt");
+                            return status === "confirmed" || status === "unavailable" ? status : undefined;
+                        }, 20000, 0.5);
+                        checkStop();
+                        needsCoverReview = receipt !== "confirmed";
+                    }
                     if (captionPicker && draft.topics?.length && !topicWarning) {
                         try { addCaptionTopics(true); }
                         catch (error) {
@@ -718,9 +802,6 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                     } catch (error) {
                         checkStop();
                         topicWarning = error.message;
-                    }
-                    if (facebook && poll("manual-post-ready") !== "available") {
-                        throw Error("Facebook 视频已交接，Reels 最终草稿页未确认，请在 Safari 核对。");
                     }
                     return {needsCoverReview, topicWarning, pageWarning: poll("copy-diagnostics")};
                 });
@@ -909,6 +990,36 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
             throw Error("Safari 投稿编辑框失去焦点，已暂停话题输入。");
         }
         runCaptionHelper(afterHashtag ? ["--type-safari-video-topic", text, "--after-hashtag"] : ["--type-safari-video-topic", text]);
+    }
+
+    function checkReelReview() {
+        const site = facebook ? "Facebook" : "Instagram";
+        const label = "核对 " + site + " 最终填稿页";
+        showStage(label);
+        let last;
+        const confirmed = () => {
+            checkStop();
+            last = poll("reel-review-status");
+            return last === "available";
+        };
+        // Cover dialogs and topic menus can briefly unmount the editor. A
+        // missing observation must never replay an upload, edit or click.
+        if (waitFor(confirmed, 3000, 0.3)) return;
+        const result = waitFor(() => {
+            if (confirmed()) return "ready";
+            const focused = withForeground(() => {
+                showStage(label);
+                return waitFor(confirmed, 6000, 0.35) ? "ready" : "pending";
+            }, {temporary: true});
+            if (focused !== "foreground-busy") return focused;
+        }, foregroundQueueTimeout, 0.5);
+        checkStop();
+        if (result === "ready") return;
+        showStage(label);
+        if (waitFor(confirmed, 45000, 0.5)) return;
+        const reason = {thumbnail: "封面编辑器尚未关闭", editor: "配文编辑框未就绪",
+            preview: "视频预览未就绪", button: "发布按钮暂不可用", copy: "最终配文与填稿内容不一致"};
+        return site + " 视频已交接，" + (reason[last] || "未能确认原填稿页");
     }
 
     function addCaptionTopics(readback = false) {

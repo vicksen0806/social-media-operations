@@ -37,7 +37,7 @@ function run({fault, platform = "instagram", lost = false, foreign = false, pers
             }
             if (!mode) return vm.runInNewContext(code, {window:{__studioVideoReply: reply}});
             if (mode === "probe") return foreign ? "other" : "owned";
-            const value = ({"instagram-handoff-ready":"available","instagram-upload-started":"available",begin:"transfer", chunk:"received", upload:"submitted", "verify-passive":
+            const value = ({"reel-review-status":"available","instagram-handoff-ready":"available","instagram-upload-started":"available",begin:"transfer", chunk:"received", upload:"submitted", "verify-passive":
                 fault === "advance-composer" && !advanced ? "advance-composer" : "ready", "advance-composer":"wait"})[mode] || "";
             if (mode === "advance-composer") advanced = true;
             if (!transfer && mode === fault && (!didFail || persistent)) {

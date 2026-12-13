@@ -22,6 +22,12 @@ const topicMatching = (() => {
         const original = folded(requested), candidate = folded(actual), key = folded(query);
         if (!original || !candidate || !key) return Infinity;
         if (original === candidate) return name(requested) === name(actual) ? 0 : 1;
+        // A single Latin letter anywhere in a popular tag is not evidence
+        // of a match. Keep real stems and compounds, including short names
+        // requested in full, without changing CJK prefix searches.
+        if (key !== original && /^[a-z]{1,2}$/.test(key) && /^[a-z]{3}/.test(original) &&
+            !candidate.includes(original.slice(0, 3)) &&
+            !(candidate.length >= 2 && original.startsWith(candidate))) return Infinity;
         // An extended or compound suggestion belongs to the current lookup.
         // An exact match for a shortened key is still a replacement.
         if (candidate.includes(key) || (key === original && oneEnglishEdit(original, candidate))) return 2;

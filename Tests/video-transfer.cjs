@@ -264,6 +264,11 @@ test("only a blank marked TikTok shell with no saved transfer or composer can re
     assert.equal(reloads,0);
     delete window[stateKey];
     context.sessionStorage.getItem=()=>null;
+    assert.equal(step("begin"),"tiktok-loading");
+    assert.equal(step("retry-empty-page"),"tiktok-loading");
+    assert.equal(reloads,0);
+    doc.readyState="complete";
+    doc.body={innerText:""};
     assert.equal(step("begin"),"tiktok-empty-page");
     assert.equal(step("retry-empty-page"),"reloading");
     assert.equal(reloads,1);
@@ -277,4 +282,112 @@ test("only a blank marked TikTok shell with no saved transfer or composer can re
     doc.body.innerText="";
     step("retry-empty-page");
     assert.equal(reloads,1);
+});
+
+test("TikTok recovery prompt beside the upload control never needs a click; modal blocks handoff",()=>{
+    const p=composer();
+    const doc=p.context.document;
+    doc.body={innerText:"A video you were editing wasn’t saved. Continue editing? Discard Continue Select video"};
+    const query=doc.querySelectorAll;
+    let modal=false;
+    doc.querySelectorAll=selector=>modal && selector.includes("aria-modal") ?
+        [{getClientRects:()=>[{}],click(){assert.fail("do not interact with old drafts");}}] : query(selector);
+    assert.equal(p.step("begin"),"transfer");
+    p.receive(bytes);
+    modal=true;
+    assert.throws(()=>p.step("upload"),/已有变化/);
+    assert.equal(p.changes.length,0);
+    modal=false;
+    assert.equal(p.step("upload"),"submitted");
+    assert.equal(p.changes.length,1);
+});
+
+for (const platform of ["facebook", "instagram"]) {
+    test(platform + " checks the marked final reel, preview, copy and unique enabled action without clicking",()=>{
+        const p = composer(platform);
+        p.receive(bytes);
+        assert.equal(p.step("upload"),"submitted");
+        const {document,location}=p.context;
+        const fb=platform==="facebook";
+        const status=()=>p.step("reel-review-status");
+        const node={getClientRects:()=>[{}],getAttribute:()=>null,closest:()=>dialog,
+            matches:()=>false,click:()=>assert.fail("read-only verification")};
+        const post={...node,innerText:fb?"Post":"Share",matches:()=>true};
+        const video={...node,readyState:0,duration:32};
+        const buttons=[post];
+        const dialog={...node,querySelectorAll:selector=>selector.includes("button")?buttons:
+            selector.includes("video")?[video]:[]};
+        const heading={...node,innerText:"Reel settings"};
+        document.querySelectorAll=selector=>selector.includes('heading')?[heading]:
+            selector.includes("contenteditable")?[p.caption]:
+            selector.includes("Reels Creation Preview") || selector==='[role="dialog"]'?[dialog]:[];
+        p.caption.value="text";
+        assert.equal(status(),"button");
+        post.matches=()=>false;
+        buttons.push(post);
+        assert.equal(status(),"button");
+        buttons.pop();
+        assert.equal(status(),"preview");
+        video.readyState=3;
+        assert.equal(status(),"available");
+        p.caption.value="human change";
+        assert.equal(status(),"copy");
+        assert.equal(p.caption.value,"human change");
+        p.caption.value="text";
+        if(fb){
+            heading.innerText="Edit thumbnail";
+            assert.equal(status(),"thumbnail");
+        }
+        location.pathname="/another-page";
+        assert.equal(status(),"wait");
+        assert.equal(p.changes.length,1);
+    });
+}
+
+test("TikTok Retry is scoped to an unstarted marked failure, never a draft banner or an upload",()=>{
+    const {step,context,window,stateKey}=composer();
+    const doc=context.document;
+    let clicks=0;
+    const button={innerText:"Retry",getClientRects:()=>[{}],matches:()=>false,click:()=>clicks++};
+    doc.body={innerText:"Something went wrong\nPlease try again.\nRetry"};
+    doc.querySelectorAll=()=>[button];
+    doc.querySelector=()=>null;
+    assert.equal(step("retry-tiktok-page"),"wait");
+    delete window[stateKey];
+    context.sessionStorage.getItem=()=>null;
+    assert.equal(step("begin"),"tiktok-load-error");
+    doc.querySelector=()=>({});
+    assert.equal(step("retry-tiktok-page"),"wait");
+    doc.querySelector=()=>null;
+    doc.querySelectorAll=()=>[button,button];
+    assert.equal(step("retry-tiktok-page"),"wait");
+    doc.querySelectorAll=()=>[button];
+    button.innerText="Discard";
+    assert.equal(step("retry-tiktok-page"),"wait");
+    button.innerText="Retry";
+    assert.equal(clicks,0);
+    assert.equal(step("retry-tiktok-page"),"retrying");
+    context.location.hash="#other";
+    assert.equal(step("retry-tiktok-page"),"wait");
+    assert.equal(clicks,1);
+});
+
+test("Facebook delayed saved image is observed only after a prior verified Save, never clicked again",()=>{
+    const p=composer("facebook");
+    p.receive(bytes);
+    assert.equal(p.step("upload"),"submitted");
+    const flow=p.window[p.stateKey].overseasCover={applied:true,coverFile:new Blob(["image"]),originalCover:"blob:before"};
+    let src="blob:before";
+    const node={getClientRects:()=>[{}],getAttribute:()=>null,closest:()=>dialog,matches:()=>false,
+        click:()=>assert.fail("no repeated Save or Post")};
+    const dialog={querySelectorAll:selector=>selector.includes("img")?[{...node,complete:true,naturalWidth:20,src}]:
+        selector.includes("button")?[{...node,innerText:"Post"}]:[]};
+    p.context.document.querySelectorAll=selector=>selector.includes("heading")?[{...node,innerText:"Reel settings"}]:[];
+    assert.equal(p.step("saved-cover-receipt"),"unavailable");
+    flow.save=true;
+    assert.equal(p.step("saved-cover-receipt"),"wait");
+    src="blob:after";
+    assert.equal(p.step("saved-cover-receipt"),"confirmed");
+    assert.equal(flow.confirmed,true);
+    assert.equal(p.changes.length,1);
 });

@@ -561,12 +561,13 @@ const captionTopics = (() => {
                 splitRetried: pending.splitRetried, createSeen: pending.createSeen || pending.create};
             return "wait";
         }
-        // A completely silent menu can recover after the prefix walk. Retry
+        // An unrelated menu is no more useful than an empty one. Retry
         // the original once without starting a second shortening cycle.
-        if (shortened && pending.restarted && !pending.sawOptions) {
+        if (shortened && !pending.create && !pending.createSeen) {
             if (!edit(editor, next.query, pending.query)) return "caption-topics-copy-changed";
             flow.pending = {prefix: pending.prefix, original: pending.original, previous: typed,
-                query: next.query, at: now, restarted: true, splitRetried: true, finalLookup: true};
+                query: next.query, at: now, sawOptions: pending.sawOptions,
+                restarted: true, splitRetried: true, finalLookup: true};
             return "wait";
         }
         return skip();

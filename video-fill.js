@@ -30,18 +30,39 @@
         return "instagram-load-error";
     }
     if (!owned) return "wait";
+    // TikTok can render its navigation plus a Retry screen instead of
+    // mounting the uploader. This is distinct from a slow or blank page.
+    if ((mode === "begin" || mode === "retry-tiktok-page") && draft.platform === "tiktok" &&
+        !saved && location.hash === marker && !window[stateKey]?.submittedAt && !window[stateKey]?.receive &&
+        /something went wrong\s*please try again[.!]?/i.test(document.body?.innerText || "") &&
+        !document.querySelector('input[type="file"],textarea,video,[contenteditable="true"],[role="dialog"],[aria-modal="true"],[role="progressbar"],[data-e2e="upload-status"]')) {
+        const retry = [...document.querySelectorAll('button,[role="button"]')].filter(node =>
+            node.getClientRects().length && !node.matches(':disabled,[aria-disabled="true"]') &&
+            /^retry$/i.test(node.innerText?.trim() || ""));
+        if (retry.length === 1) {
+            if (mode === "begin") return "tiktok-load-error";
+            retry[0].click();
+            return "retrying";
+        }
+    }
+    if (mode === "retry-tiktok-page") return "wait";
     // Retry a stalled TikTok shell only before intake in the marked tab.
     if ((mode === "begin" || mode === "retry-empty-page") && draft.platform === "tiktok" &&
         !saved && location.hash === marker && document.title === "TikTok Studio" &&
-        (!document.body || (document.readyState === "complete" && !document.body.innerText.trim())) &&
+        !document.body?.innerText?.trim() &&
         !document.querySelector('input,textarea,video,iframe,[contenteditable="true"],[role="dialog"]') &&
         !window[stateKey]?.submittedAt && !window[stateKey]?.receive) {
+        // A slow document can have a title long before its body is parsed.
+        // Never interrupt a navigation in progress, including the reload itself.
+        if (document.readyState !== "complete") return "tiktok-loading";
         if (mode === "retry-empty-page") {
             location.reload();
             return "reloading";
         }
         return "tiktok-empty-page";
     }
+    // The composer may have mounted between the observation and this command.
+    if (mode === "retry-empty-page") return "wait";
     const visible = node => node.getClientRects().length > 0;
     const normalize = text => (text || "").replace(/[\u200b\ufeff]/g, "").replace(/\s+/g, " ").trim();
     const youtube = draft.platform === "youtube";
@@ -832,6 +853,16 @@
         return "wait";
     }
 
+    // Never initiate a second Save. Only a previously matched image
+    // followed by a verified click and a new thumbnail may recover here.
+    if (mode === "saved-cover-receipt") {
+        const flow = state?.overseasCover;
+        if (!submitted || state?.token !== token || !flow?.save ||
+            !["facebook", "tiktok"].includes(draft.platform)) return "unavailable";
+        if (overseas.coverCheck(flow) !== "accepted") return "wait";
+        flow.confirmed = true;
+        return "confirmed";
+    }
     if (mode.startsWith("cover-")) {
         if (!submitted || !draft.covers.length) return "wait";
         if (overseas) {
@@ -1267,6 +1298,11 @@
         return accepted ? "available" : "wait";
     }
 
+    // A recovery banner beside Select video is not an editor. A blocking
+    // recovery dialog or an already opened TikTok editor must be left alone.
+    const tikTokBlocked = () => draft.platform === "tiktok" && (
+        find('[role="dialog"], [aria-modal="true"]').some(visible) ||
+        find('[data-e2e="caption-editor"], .public-DraftEditor-content, [data-e2e="upload-status"], .info-status.success').some(visible));
     const occupied = input => input.files.length || getText(one(spec.body)) || getText(spec.title && one(spec.title)) ||
         (draft.platform === "x" && find(spec.media).some(node => node.childElementCount));
     if (mode === "begin" || mode === "resume-transfer") {
@@ -1287,7 +1323,7 @@
         if (!input || douyinPost) {
             return overseas && !editor ? "open-composer" : "wait";
         }
-        if (occupied(input)) {
+        if (tikTokBlocked() || occupied(input)) {
             throw Error("当前投稿页已有内容，请在 Safari 核对，Studio 已保留原内容。");
         }
         store("transferring");
@@ -1320,7 +1356,7 @@
         // Resolve the unique video picker again immediately before dispatch. Only a pre-dispatch miss can wait.
         const input = fileInput();
         if (!input?.isConnected || (foregroundIntake && !activePage())) return "upload-wait";
-        if (state.size !== draft.size || occupied(input)) {
+        if (state.size !== draft.size || tikTokBlocked() || occupied(input)) {
             throw Error("上传控件或草稿已有变化，请在 Safari 核对。");
         }
         const data = new DataTransfer();
@@ -1358,7 +1394,7 @@
     }
 
     const verifyPassively = mode === "verify-passive";
-    if ((!verifyPassively && !["verify", "final-receipt", "copy-diagnostics", "caption-topics", "caption-topics-readback",
+    if ((!verifyPassively && !["verify", "final-receipt", "reel-review-status", "copy-diagnostics", "caption-topics", "caption-topics-readback",
         "caption-topics-restore", "caption-topics-keyboard-target", "caption-topics-picker-target", "caption-topics-retry"].includes(mode)) || !submitted) return "wait";
     const title = spec.title && (draft.platform === "bilibili" && one('input[placeholder="请输入稿件标题"]') || one(spec.title));
     const editor = draft.platform === "facebook"
@@ -1433,6 +1469,18 @@
         if (alert) warnings.push(alert);
         return [...new Set(warnings)].join(" · ");
     };
+    // Observe the final editor without invoking any edit, upload or publish action.
+    if (mode === "reel-review-status") {
+        if (state?.token !== token || !(facebook || draft.platform === "instagram")) return "wait";
+        if (facebook && overseas.facebookComposer(["edit thumbnail"])) return "thumbnail";
+        if (!editor) return "editor";
+        if (!overseas.manualPost()) return "button";
+        if (!(facebook ? overseas.facebookPreviewReady() : overseas.instagramReviewReady())) return "preview";
+        const flow = state.captionTopicFlow;
+        const expected = flow?.complete ? flow.expected : draft.body;
+        if (!expected || comparableBody(getText(editor)) !== comparableBody(expected)) return "copy";
+        return "available";
+    }
     if (mode === "final-receipt") {
         // Recover only from an independently verifiable final composer. No editor interaction.
         const ready = draft.platform === "tiktok" ? overseas.tiktokUploadReady() :

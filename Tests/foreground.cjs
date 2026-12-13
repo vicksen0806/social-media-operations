@@ -39,8 +39,14 @@ const safari = {
         const mode = code.includes('transfer.receive') ? 'chunk' : code.match(/,mode="([^"]+)"/)?.[1];
         if (!mode) return true;
         if (mode === 'retry-instagram-page') { port.reloads++; return 'reloading'; }
+        if (mode === "begin" && port.errorPage > 0) return "tiktok-load-error";
+        if (mode === "retry-tiktok-page") {port.errorPage--;port.clicked++;return "retrying";}
+        if (mode === "begin" && port.slow) {
+            if (port.slow.focus && tab !== activeTab) return "tiktok-empty-page";
+            if (port.now() < port.slow.until) return port.slow.status;
+        }
         if (mode === "begin" && port.emptyTikTok) return "tiktok-empty-page";
-        if (mode === "retry-empty-page") { port.emptyRetries++; port.emptyTikTok=false; return "reloading"; }
+        if (mode === "retry-empty-page") { port.emptyRetries++; port.reloadedAt=port.now(); port.emptyTikTok=false; return "reloading"; }
         if (mode === 'begin' && port.loadErrors > 0) {
             port.loadErrors--;
             return 'instagram-load-error';
@@ -73,7 +79,11 @@ const safari = {
             if (tab === activeTab) port.instagramNeedsFocus = false;
             return port.instagramNeedsFocus ? 'wait' : 'available';
         }
-        if (mode === 'manual-post-ready' || mode === 'youtube-cover-step') return 'available';
+        if (mode === "reel-review-status" || mode === "manual-post-ready") {
+            if (port.reelDelay > 0) { port.reelDelay--; return "button"; }
+            return port.reelFocus && activeTab !== tab ? "preview" : "available";
+        }
+        if (mode === 'youtube-cover-step') return 'available';
         if (mode === 'cover-begin') {
             if (port.youtubeCoverMissing && tab.url().includes('studio.youtube.com')) return 'wait';
             return port.coverReceived ? 'finish' : 'transfer 0';
@@ -92,7 +102,7 @@ const safari = {
     }
 };
 function run(platform, presentation, token = tokens[platform], covers = []) {
-    let now = 0; port.accepted = port.coverReceived = port.final = false;
+    let now = 0; port.now=()=>now; port.accepted = port.coverReceived = port.final = false;
     let read = false;
     const payload = JSON.stringify({platform, size: 1, videoPath: '/media', body: 'Copy', fileName: 'test.mp4', covers});
     const $ = () => ({writeToFileAtomicallyEncodingError() {}});
@@ -204,3 +214,71 @@ port.lostFocus = Infinity;
 const pauseStart = events.length;
 assert.match(run('tiktok','background','a'),/失去焦点/);
 assert.equal(events.slice(pauseStart).some(([m])=>m==='caption-topics-restore'),false);
+
+port.lostFocus = 0;
+port.occupiedUntil = 0;
+const test = require('node:test');
+for (const [id, name, status, until, retries] of [
+    ['b', 'still parsing', 'tiktok-loading', 27000, 0],
+    ['c', 'mounted 22s after reload', 'tiktok-empty-page', 35000, 1],
+    ['8', 'slow initial navigation across several uploads', 'tiktok-loading', 91000, 0],
+    ['9', 'picker mounts late after the old-draft banner', 'open-composer', 123000, 0],
+    ['d', 'stalled permanently', 'tiktok-empty-page', Infinity, 1]
+]) test('TikTok intake: ' + name, () => {
+    const offset = events.length;
+    port.emptyRetries = 0;
+    port.slow = {until, status};
+    const result = run('tiktok', 'background', id);
+    assert.equal(port.emptyRetries, retries);
+    if (until === Infinity) {
+        assert.match(result, /上传控件超时/);
+        assert.ok(port.now() - port.reloadedAt >= 180000 && port.now() < 204000);
+    } else assert.equal(result, 'READY');
+    assert.equal(events.slice(offset).filter(([m])=>m==='upload').length, Number(until !== Infinity));
+    assert.equal(activeTab, primary);
+    port.slow = null;
+});
+
+test('TikTok waits for foreground contention without reloading or duplicating handoff', () => {
+    port.occupiedUntil = 60000;
+    port.slow = {until:0,focus:true};
+    port.emptyRetries = 0;
+    const offset = events.length;
+    assert.equal(run('tiktok','background','e'), 'READY');
+    assert.equal(port.emptyRetries, 0);
+    for (const mode of ['begin','chunk','upload']) assert.equal(events.slice(offset).filter(([m])=>m===mode).length,1);
+    assert.equal(activeTab, primary);
+    port.slow = null;
+    port.occupiedUntil = 0;
+});
+
+for (const [name, delay, focus] of [['brief remount',3,false],['requires focus',0,true],['missing Post',Infinity,false]]) {
+    test('Facebook final page: ' + name, () => {
+        port.slow = null;
+        port.occupiedUntil = 0;
+        port.reelDelay = delay;
+        port.reelFocus = focus;
+        const offset = events.length;
+        const result = run('facebook','background', ['1','2','3'][[3,0,Infinity].indexOf(delay)]);
+        if (delay === Infinity) assert.match(result, /核对 Facebook 最终填稿页.*发布按钮暂不可用/);
+        else assert.equal(result,'READY');
+        const steps = events.slice(offset);
+        assert.equal(steps.filter(([mode])=>mode==='upload').length,1);
+        assert.equal(steps.some(([mode])=>/^(post|publish|submit|schedule)$/.test(mode)),false);
+        assert.equal(activeTab,primary);
+    });
+}
+
+for (const [id, failures] of [['3',1],['4',2],['5',3]]) {
+    test('TikTok platform Retry page, consecutive failures: '+failures,()=>{
+        const offset=events.length;
+        port.errorPage=failures;
+        port.clicked=0;
+        const result=run('tiktok','background',id);
+        if (failures>2) assert.match(result,/Something went wrong/);
+        else assert.equal(result,"READY");
+        assert.equal(port.clicked,Math.min(2,failures));
+        assert.equal(events.slice(offset).filter(([mode])=>mode==='upload').length,Number(failures<=2));
+        port.errorPage=0;
+    });
+}

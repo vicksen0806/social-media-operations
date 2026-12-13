@@ -267,3 +267,27 @@ test("a completely silent picker gets a final, bounded original lookup after the
         assert.ok(retries<10);
     }
 });
+
+test("one stray letter in a popular unrelated caption cannot replace the original",()=>{
+    for (const site of ["instagram","tiktok","facebook","youtube","x"]) {
+        let last = false;
+        const result=run(site,"portfoliowebsite",key=>{
+            if (key==="p") last=true;
+            if (last && key==="portfoliowebsite") return [["portfoliowebsite","32K posts"]];
+            return key==="p" ? [["wildlifeplanet","5742917 posts"],["pizza","9M posts"]] : [];
+        });
+        assert.equal(result.status,"caption-topics-ready",site);
+        assert.deepEqual(result.clicks,["portfoliowebsite"]);
+        assert.equal(result.seen.at(-1),"portfoliowebsite");
+    }
+});
+
+test("short Latin searches keep related recommendations and exact short tags",()=>{
+    const pick=(name,key,labels)=>topicMatching.choose(name,labels.map(name=>({name})),{query:key})?.name;
+    assert.equal(pick("portfoliowebsite","p",["wildlifeplanet","pizza"]),undefined);
+    assert.equal(pick("portfoliowebsite","po",["popular","portfolio"]), "portfolio");
+    assert.equal(pick("portfoliowebsite","p",["portfoliodesign"]), "portfoliodesign");
+    assert.equal(pick("ai","ai",["aiart"]), "aiart");
+    assert.equal(pick("aiart","ai",["ai"]), "ai");
+    assert.equal(pick("猫咪","猫",["猫咖"]), "猫咖");
+});
