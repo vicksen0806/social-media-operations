@@ -345,6 +345,7 @@ struct SafariDraftResult: Sendable {
 
 enum SafariDraftStatus: String, Sendable {
     case ready = "READY"
+    case youtubePending = "YOUTUBE_PENDING"
     case scheduledFields = "SCHEDULE_FIELDS"
     case scheduleReview = "SCHEDULE_REVIEW"
     case scheduleTimeZone = "SCHEDULE_TIME_ZONE"
@@ -365,6 +366,7 @@ enum SafariDraftStatus: String, Sendable {
     var reviewMessage: String? {
         switch self {
         case .ready: nil
+        case .youtubePending: "已备好封面，其他稿件填完后核对 YouTube 处理进度"
         case .scheduledFields: "已填入平台定时，请在 Safari 核对并点击最终确认。"
         case .scheduleReview: "素材已填稿，平台定时未确认。请先在 Safari 检查日期和时间。"
         case .scheduleTimeZone: "素材已填稿，平台时区与工具或浏览器不一致。请在 Safari 检查定时。"

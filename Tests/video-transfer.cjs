@@ -440,3 +440,80 @@ test("TikTok leaves another focused input and manual captions alone",()=>{
     assert.equal(p.caption.value,"human text");
     assert.equal(p.writes(),0);
 });
+
+test("YouTube buffers the original and selects the audience on Details, with no early input change", async () => {
+    const page = composer("youtube");
+    page.receive(bytes);
+    assert.equal(page.step("upload"), "submitted");
+    const {draft, document} = page.context;
+    draft.covers = [{ratio:"9:16", fileName:"portrait.jpg", mimeType:"image/jpeg", size:bytes.length}];
+    draft.youtubeMadeForKids = false;
+    const clicks = [];
+    const element = {getClientRects:()=>[{}], matches:()=>false, closest:()=>null,
+        isConnected:true, getAttribute:()=>null, querySelectorAll:()=>[]};
+    const yes = {...element, click:()=>clicks.push("yes")};
+    const no = {...element, click:()=>clicks.push("no")};
+    const title = {...element, value:"Title"};
+    const body = {...element, value:"Text #one"};
+    const dialog = {...element, contains:node=>node === title || node === body, querySelectorAll(selector) {
+        if (selector.includes("NOT_MFK")) return [no];
+        if (selector.includes("KIDS_MFK")) return [yes];
+        if (selector.includes("REVIEW")) return [{...element, click:()=>clicks.push("leave")}];
+        return [];
+    }};
+    const input = {...element, files:[], closest:()=>dialog, dispatchEvent:()=>clicks.push("sent")};
+    let done = false;
+    document.querySelectorAll = selector => {
+        if (selector === "ytcp-uploads-dialog") return [dialog];
+        if (selector.includes("Upload complete") || (done && selector.includes("Finished processing"))) return [element];
+        if (selector.includes("#title-textarea")) return [title];
+        if (selector.includes("#description-container")) return [body];
+        if (selector.includes("input#file-loader")) return [input];
+        return [];
+    };
+    page.context.getComputedStyle = () => ({visibility:"visible"});
+    const warnings = {topicWarning:"review"};
+    page.context.chunk = JSON.stringify({bytes:bytes.toString("base64"), warnings});
+    assert.equal(page.step("youtube-prepare"), "prepared");
+    assert.equal(page.step("youtube-cover-step"), "wait");
+    assert.deepEqual(clicks, ["no"]);
+    assert.equal(input.files.length, 0);
+    draft.youtubePass = "finish";
+    body.value = "user edit";
+    assert.equal(page.step("youtube-prepared"), "changed");
+    body.value = "Text #one";
+    assert.equal(page.step("youtube-prepared"), JSON.stringify(warnings));
+    done = true;
+    assert.equal(page.step("youtube-cover-step"), "available");
+    assert.equal(page.step("cover-begin"), "buffered");
+    assert.equal(page.step("cover-upload"), "submitted");
+    assert.deepEqual(Buffer.from(await input.files[0].arrayBuffer()), bytes);
+    assert.deepEqual(clicks, ["no", "sent"]);
+    assert.equal(page.step("youtube-prepared"), "changed");
+});
+
+test("YouTube must resume pending topics before an ongoing upload can defer its cover", () => {
+    const {step, receive, caption, context, stateKey, window} = composer("youtube");
+    receive(bytes);
+    assert.equal(step("upload"), "submitted");
+    vm.runInContext(source("topic-matching.js")+"\n"+source("caption-topics.js"),context);
+    context.draft.body = "text #one #two";
+    context.draft.topics = ["one", "two"];
+    context.draft.title = "My title";
+    caption.value = "text";
+    caption.querySelectorAll = () => [];
+    caption.matches = () => false;
+    const title = {...caption, value:context.draft.title};
+    context.document.querySelectorAll = selector => selector.includes("title-textarea") ? [title] :
+        selector.includes("description-container") ? [caption] : [];
+    assert.equal(step("verify-passive"), "caption-topics-editable");
+    // A sibling owns Safari so the picker could not start on its first turn.
+    assert.equal(step("verify-passive"), "caption-topics-editable");
+    const flow = window[stateKey].captionTopicFlow;
+    flow.expected = caption.value = "text #one";
+    flow.index = 1;
+    assert.equal(step("verify-passive"), "caption-topics-editable");
+    flow.expected = caption.value = context.draft.body;
+    flow.complete = true;
+    assert.equal(step("verify-passive"), "editable");
+});

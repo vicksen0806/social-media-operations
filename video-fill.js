@@ -75,7 +75,7 @@
         if (limit) throw Error("平台提示话题或标签数量受限 · " + limit);
     }
     const youtubeUploadComplete = youtube && [...document.querySelectorAll('ytcp-uploads-dialog [aria-label="Upload complete"], ytcp-uploads-dialog [aria-label="上传完成"]')].some(visible);
-    if (youtube && ["begin", "verify", "verify-passive", "youtube-review-resume", "youtube-publish-screen", "schedule"].includes(mode)) {
+    if (youtube && ["begin", "verify", "verify-passive", "youtube-review-resume", "youtube-cover-step", "youtube-publish-screen", "schedule"].includes(mode)) {
         const identity = [...document.querySelectorAll('h1,h2,h3,[role="heading"]')].some(node => visible(node) &&
             /^(?:verify it['’]s you|验证您的身份|驗證您的身分|确认是您本人)$/i.test(normalize(node.textContent)));
         if (identity) throw Error("YouTube 要求在 Safari 完成「Verify it’s you」身份验证后才能继续。");
@@ -128,7 +128,11 @@
     if (mode === "instagram-review-ready") return overseas?.instagramReviewReady() ? "available" : "wait";
     if (mode === "tiktok-cover-step") return overseas?.tiktokUploadReady() ? "available" : "wait";
     if (mode === "youtube-cover-step") {
-        const finished = youtubeUploadComplete && [...document.querySelectorAll(
+        const pending = window[stateKey]?.youtubePending;
+        if ((draft.youtubePass === "finish" && !pending) ||
+            (pending && (!pending.dialog.isConnected || !visible(pending.dialog)))) return "changed";
+        if (!youtubeUploadComplete) return "uploading";
+        const finished = [...document.querySelectorAll(
             'ytcp-uploads-dialog [aria-label="Finished processing"], ytcp-uploads-dialog [aria-label="处理完成"]')].some(visible);
         return finished ? "available" : "wait";
     }
@@ -853,6 +857,32 @@
         return "wait";
     }
 
+    if (youtube && ["youtube-prepare", "youtube-prepared"].includes(mode)) {
+        const dialogs = find("ytcp-uploads-dialog").filter(visible);
+        const dialog = dialogs.length === 1 && dialogs[0];
+        if (!submitted || state?.token !== token || !dialog) return "changed";
+        const title = one(spec.title), editor = one(spec.body);
+        if (!title || !editor || !dialog.contains(title) || !dialog.contains(editor)) return "changed";
+        if (mode === "youtube-prepared") {
+            const pending = state.youtubePending;
+            return pending?.dialog === dialog && state.overseasCover?.buffered &&
+                pending.title === getText(title) && pending.body === getText(editor) ?
+                JSON.stringify(pending.warnings) : "changed";
+        }
+        // Studio can replace an early custom thumbnail with its generated frame.
+        // Buffer the original in this tab without changing the file input yet.
+        const {bytes, warnings} = JSON.parse(chunk);
+        const cover = draft.covers[0];
+        const flow = state.overseasCover ||= {};
+        if (flow.applied || !cover || cover.ratio !== "9:16") return "changed";
+        const file = new File([decode(bytes)], cover.fileName, {type: cover.mimeType});
+        if (file.size !== cover.size) throw Error("YouTube 封面传输不完整。");
+        flow.buffered = file;
+        state.youtubePending = {dialog, warnings, title: getText(title), body: getText(editor)};
+        overseas.youtubeVisibility(state.youtubePublish ||= {}, draft.youtubeMadeForKids, false, true);
+        return "prepared";
+    }
+
     // Never initiate a second Save. Only a previously matched image
     // followed by a verified click and a new thumbnail may recover here.
     if (mode === "saved-cover-receipt") {
@@ -889,8 +919,12 @@
                     return "wait";
                 }
                 if (input.files.length) throw Error("封面选择器已有文件，请在 Safari 核对。");
+                if (youtube && flow.buffered && state.youtubePending?.dialog !== input.closest("ytcp-uploads-dialog")) {
+                    throw Error("YouTube 封面控件不在当前投稿页。");
+                }
                 flow.input = input;
                 flow.before = overseas.coverPreview();
+                if (youtube && flow.buffered) return "buffered";
                 if (draft.platform === "tiktok") flow.originalCover = overseas.tiktokCoverImage();
                 flow.parts = [];
                 flow.size = 0;
@@ -907,13 +941,14 @@
                     flow.parts.push(new Blob([bytes]));
                     return "received";
                 }
-                if (flow.size !== cover.size) throw Error("封面传输不完整。");
+                const file = flow.buffered || new File(flow.parts, cover.fileName, {type: cover.mimeType});
+                if (file.size !== cover.size) throw Error("封面传输不完整。");
                 const data = new DataTransfer();
-                const file = new File(flow.parts, cover.fileName, {type: cover.mimeType});
                 data.items.add(file);
                 flow.input.files = data.files;
                 flow.applied = true;
                 flow.coverFile = file;
+                delete flow.buffered;
                 delete flow.parts;
                 flow.input.dispatchEvent(new Event("change", {bubbles: true}));
                 return "submitted";
@@ -1718,6 +1753,9 @@
         fields.captionTopicFlow = {};
         return "caption-topics-editable";
     }
+    // The first request for the foreground can lose to another lane, or
+    // yield between topics. A flow exists in both cases but is not done.
+    if (captionPlan && captionFlow && !captionFlow.complete) return "caption-topics-editable";
     if (facebook && !overseas.facebookPreviewReady()) return "editable";
     if (facebook && !overseas.manualPost()) return "facebook-post-pending";
     if (draft.platform === "tiktok" && !overseas.tiktokUploadReady()) return "editable";

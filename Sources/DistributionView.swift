@@ -660,12 +660,16 @@ struct DistributionView: View {
             } else {
                 schedule = nil
             }
-            @MainActor @Sendable func run(_ destinations: [Destination], batch: VideoDraftBatch? = nil) async {
+            typealias Pending = (destination: Destination, draft: Draft)
+            @MainActor @Sendable func run(_ destinations: [Destination], batch: VideoDraftBatch? = nil,
+                                          resuming: Draft? = nil) async -> [Pending] {
+                var pending: [Pending] = []
                 var drafts: [VideoDraftPlatform: Draft] = [:]
                 for destination in destinations {
                     guard !Task.isCancelled else { break }
-                    stages[destination] = "正在准备素材"
-                    defer { stages.removeValue(forKey: destination) }
+                    stages[destination] = resuming == nil ? "正在准备素材" : "核对 YouTube 原稿"
+                    var deferred = false
+                    defer { if !deferred { stages.removeValue(forKey: destination) } }
                     let platform = destination.platform
                     do {
                         var platformSchedule = schedule
@@ -677,14 +681,16 @@ struct DistributionView: View {
                             platformSchedule?.minimumLead = platform.minimumScheduleLead
                         }
                         let draft: Draft
-                        if let cached = drafts[platform] {
+                        if let cached = resuming ?? drafts[platform] {
                             draft = cached
                         } else {
                             let routed = try PublicationTopics.routed(topicInputs, to: platform)
                             draft = try await Task.detached(priority: .userInitiated) {
                                 if let video = media.video, let markdown {
                                     let (prepared, token) = try VideoDraft.prepare(video: video, markdown: markdown, covers: covers, platform: platform, topics: routed)
-                                    return Draft.video(prepared, token)
+                                    var videoDraft = prepared
+                                    if platform == .youtube && batch != nil { videoDraft.youtubePass = .prepare }
+                                    return Draft.video(videoDraft, token)
                                 }
                                 if let markdown, let channel = DraftPlatform(rawValue: platform.rawValue) {
                                     let job = try PublicationPacket.prepare(images: media.images, markdown: markdown, platform: channel, topics: routed)
@@ -700,6 +706,16 @@ struct DistributionView: View {
                                                           schedule: platformSchedule) { current in
                             if stages[destination] != nil { stages[destination] = current }
                         }
+                        if let result, result.status == .youtubePending, resuming == nil, batch != nil,
+                           case .video(var video, let token) = draft, video.youtubePass == .prepare {
+                            // Retain the exact payload and attempt. Never prepare a new upload to finish this draft.
+                            video.youtubePass = .finish
+                            pending.append((destination, .video(video, token)))
+                            deferred = true
+                            stages[destination] = result.status.reviewMessage
+                            topicNotices[destination] = result.topicNotes
+                            continue
+                        }
                         if result == nil || result?.status == .ready || result?.status == .scheduledFields {
                             complete.insert(destination)
                         }
@@ -714,30 +730,26 @@ struct DistributionView: View {
                         if let permission = error as? SafariAccess { access = permission }
                     }
                 }
+                return pending
             }
 
             let lanes = platforms.map { platform in queue.filter { $0.platform == platform } }.filter { !$0.isEmpty }
-            if media.video != nil, lanes.count > 1 {
+            if media.video != nil, queue.count > 1 {
                 do {
                     for destination in queue { stages[destination] = "正在连接 Safari" }
                     try await DistributionJob.authorizeSafari()
                     let batch = try VideoDraftBatch()
-                    let concurrentPlatformLimit = 4
-                    await withTaskGroup(of: Void.self) { group in
-                        for lane in lanes.prefix(concurrentPlatformLimit) {
-                            group.addTask { await run(lane, batch: batch) }
-                        }
-                        for lane in lanes.dropFirst(concurrentPlatformLimit) {
-                            guard await group.next() != nil, !Task.isCancelled else { break }
-                            group.addTask { await run(lane, batch: batch) }
-                        }
-                    }
+                    await VideoDraftQueue.run(lanes, prepare: { lane in
+                        await run(lane, batch: batch)
+                    }, finish: { job in
+                        _ = await run([job.destination], batch: batch, resuming: job.draft)
+                    })
                 } catch {
                     for destination in lanes.joined() { messages[destination] = error.localizedDescription }
                     if let permission = error as? SafariAccess { access = permission }
                 }
             } else {
-                await run(queue)
+                _ = await run(queue)
             }
         }
     }

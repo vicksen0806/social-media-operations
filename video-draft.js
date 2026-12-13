@@ -67,6 +67,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
     const marker = "#studio-video-" + token;
     const youtube = draft.platform === "youtube";
     const facebook = draft.platform === "facebook";
+    const finishYouTube = youtube && draft.youtubePass === "finish";
     const foregroundIntake = ["xiaohongshu", "bilibili"].includes(draft.platform);
     const captionPicker = ["x", "tiktok", "instagram", "youtube", "facebook"].includes(draft.platform);
     // YouTube turns the fragment into a route, while Facebook drops it when creating a reel editor.
@@ -108,7 +109,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
     }, opened === "opened" ? 8000 : 1000);
     if (stopRequested()) return "STOPPED";
     const receiptOnly = recovery === "receipt-only";
-    if (!windows && receiptOnly) throw Error("原 Safari 账号窗口不可用，未重新上传。");
+    if (!windows && (receiptOnly || finishYouTube)) throw Error("原 Safari 账号窗口不可用，未重新上传。");
     if (!windows) return "PROFILE_WINDOW_MISSING";
 
     const onComposer = address => {
@@ -137,11 +138,11 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
     // A timeout means the reply was lost, not that Safari cancelled the command.
     // Retry only observations. For edits, recover the exact reply from this draft.
     const retryableReads = new Set(["verify-passive", "cover-available", "tiktok-cover-step",
-        "instagram-cover-step", "instagram-review-ready", "youtube-cover-step", "youtube-review-resume",
+        "instagram-cover-step", "instagram-review-ready", "youtube-cover-step", "youtube-review-resume", "youtube-prepared",
         "manual-post-ready", "saved-cover-receipt", "reel-review-status", "copy-diagnostics", "topic-notes", "caption-topic-skips",
         "submission", "schedule-status", "schedule-diagnostics", "facebook-upload-started",
         "domestic-upload-started", "instagram-upload-started", "instagram-handoff-ready", "facebook-handoff-ready", "bilibili-tags-receipt"]);
-    const trackedEdits = new Set(["verify", "advance-composer", "instagram-retry-intake",
+    const trackedEdits = new Set(["verify", "youtube-prepare", "advance-composer", "instagram-retry-intake",
         "upload", "cover-upload", "cover-check", "cover-finish", "caption-topics", "topics", "bilibili-tags"]);
     const runId = token + "." + Date.now() + "." + Math.random();
     let invocation = 0, foregroundHeld = false;
@@ -226,6 +227,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
     }
     let canClose = !tab;
     if (stopRequested()) return "STOPPED";
+    if (finishYouTube && !tab) throw Error("找不到原 YouTube 投稿页，未重新上传。");
     if (!tab) {
         if (!belongs(win)) return "PROFILE_WINDOW_MISSING";
         showStage("打开 Safari 投稿页");
@@ -234,11 +236,11 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
         if (!tab && stopRequested()) return "STOP_UNCONFIRMED";
         if (!tab) throw Error("找不到新打开的投稿标签页，请在 " + profile + " 检查平台登录和投稿页。");
     }
-    if (presentation === "foreground" && !foregroundIntake) {
+    if (!finishYouTube && presentation === "foreground" && !foregroundIntake) {
         waitFor(() => withForeground(() => true, {opening: true}) === true, 12000, 0.12);
         checkStop();
     }
-    if (claimAfterNavigation && ifPresent(() => tab.url()) === url) {
+    if (!finishYouTube && claimAfterNavigation && ifPresent(() => tab.url()) === url) {
         // Resolve the tab by its temporary URL before navigating. Existing creator tabs are read only.
         showStage(youtube ? "打开 YouTube Studio 频道页" : "打开 Facebook Reels 投稿页");
         const candidates = (ifPresent(() => win.tabs()) || []).map(item => ({
@@ -350,6 +352,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
     let requestedHover = false;
     let tiktokCoverFocused = false;
     try {
+        if (finishYouTube) return finishYouTubeCover(Date.now() + 900000);
         return uploadDraft();
     } catch (error) {
         if (!stopRequested()) throw error;
@@ -723,8 +726,9 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                     continue;
                 }
             }
+            const canCheckCaption = result === "ready" || (overseas && result === "editable");
             if (result === "caption-topics-editable" ||
-                (result === "ready" && captionPicker && draft.topics?.length && !captionTopicsChecked && !captionTopicWarning)) {
+                (canCheckCaption && captionPicker && draft.topics?.length && !captionTopicsChecked && !captionTopicWarning)) {
                 const applyTopics = () => {
                     try {
                         const action = addCaptionTopics();
@@ -754,7 +758,10 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
             }
             const douyinReview = draft.platform === "douyin" &&
                 ["review-title", "review-body", "review-both"].includes(result);
-            if (result === "ready" || douyinReview || result === "review-length") {
+            // Once the copy is complete, even an upload still in progress can
+            // yield its slot. A deferred pass never enters the upload loop.
+            const youtubeDetails = youtube && covers.length && (result === "ready" || result === "editable");
+            if (result === "ready" || douyinReview || result === "review-length" || youtubeDetails) {
                 canClose = false;
                 const finished = withEditor(() => {
                     let topicWarning = captionTopicWarning;
@@ -762,13 +769,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                     if (covers.length) {
                         if (overseas) {
                             try {
-                                if (youtube && poll("cover-finish") !== "confirmed") {
-                                    showStage("等待 YouTube 处理完成后上传封面");
-                                    const ready = waitFor(() => poll("youtube-cover-step") === "available", 360000, 1);
-                                    checkStop();
-                                    if (!ready) throw Error("YouTube 仍在处理成片，自定义封面尚未上传。");
-                                    uploadFocusedCover("YouTube");
-                                } else if (!youtube && poll("cover-finish") !== "confirmed") {
+                                if (!youtube && poll("cover-finish") !== "confirmed") {
                                     uploadFocusedCover(facebook ? "Facebook" : instagram ? "Instagram" : "TikTok");
                                 }
                             } catch (error) {
@@ -818,6 +819,16 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                     }
                     return {needsCoverReview, topicWarning, pageWarning: poll("copy-diagnostics")};
                 });
+                if (youtubeDetails && poll("cover-finish") !== "confirmed") {
+                    showStage("准备 YouTube 受众和 9:16 封面");
+                    const prepared = poll("youtube-prepare", JSON.stringify({bytes: covers[0].bytes, warnings: finished}));
+                    if (prepared !== "prepared") throw Error("未能确认当前 YouTube 投稿页，请核对原稿。");
+                    if (draft.youtubePass === "prepare" && poll("youtube-cover-step") !== "available") {
+                        readTopicReceipt();
+                        return "YOUTUBE_PENDING";
+                    }
+                    return finishYouTubeCover(deadline);
+                }
                 if (finished !== "foreground-busy") return finishDraft(result, douyinReview, finished, deadline);
             }
             if (result === "not-accepted") {
@@ -869,13 +880,59 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
         throw Error("平台尚未确认视频和配文，请在 Safari 检查上传进度和稿件。");
     }
 
-    function finishDraft(result, douyinReview, {needsCoverReview, topicWarning, pageWarning}, deadline) {
+    function finishYouTubeCover(deadline) {
+        // Never reopen a composer, retype a caption, or replay the upload here.
+        const prepared = poll("youtube-prepared");
+        const changed = "YouTube 原稿已变化，已停止填稿，未重新上传。";
+        if (!prepared || !prepared.startsWith("{")) throw Error(changed);
+        const warnings = JSON.parse(prepared);
+        readTopicReceipt();
+        let processingBy;
+        const ready = waitFor(() => {
+            const state = poll("youtube-cover-step");
+            if (state === "changed") throw Error(changed);
+            if (state === "available") return true;
+            if (state === "uploading") {
+                showStage("配文和封面已备好，等待 YouTube 上传完成");
+            } else {
+                processingBy ??= Date.now() + 360000;
+                showStage("配文和封面已备好，等待 YouTube 处理完成");
+            }
+            if (processingBy && Date.now() >= processingBy) return "timeout";
+        }, Math.max(360000, deadline - Date.now()), 1);
+        checkStop();
+        if (ready !== true) throw Error("YouTube 仍在上传或处理，已保留详情页，请在处理后核对并补上封面。");
+        if (poll("verify-passive") !== "ready" || poll("youtube-prepared") !== prepared) throw Error(changed);
+
+        showStage("应用 YouTube 9:16 封面");
+        const input = waitFor(() => poll("cover-begin") === "buffered", 15000, 0.4);
+        checkStop();
+        if (!input) throw Error("YouTube 封面入口尚未就绪，已保留详情页，请核对原稿。");
+        const applied = waitFor(() => withForeground(() => {
+            if (poll("verify-passive") !== "ready" || poll("youtube-prepared") !== prepared) throw Error(changed);
+            showStage("应用 YouTube 9:16 封面");
+            if (poll("cover-upload") !== "submitted") throw Error("YouTube 封面交接未确认，请在原稿核对。");
+            return true;
+        }, {temporary: true}) === true, foregroundQueueTimeout, 0.3);
+        checkStop();
+        if (!applied) throw Error("YouTube 封面交接未确认，请在原稿核对。");
+        showStage("核对 YouTube 封面预览");
+        const checked = waitFor(() => poll("cover-check") === "accepted" && poll("cover-finish") === "confirmed", 15000, 0.4);
+        checkStop();
+        return finishDraft("ready", false, {...warnings, needsCoverReview: !checked}, deadline);
+    }
+
+    function readTopicReceipt() {
         const notes = draft.topics?.length && poll("topic-notes");
         topicNotes = notes ? JSON.parse(notes) : [];
         if (captionPicker && draft.topics?.length) {
             const skipped = poll("caption-topic-skips");
             if (skipped) topicSkips = JSON.parse(skipped);
         }
+    }
+
+    function finishDraft(result, douyinReview, {needsCoverReview, topicWarning, pageWarning}, deadline) {
+        readTopicReceipt();
         let scheduled, scheduleReceipt;
         if (draft.schedule) {
             const scheduleTimeout = youtube ? 90000 : 24000;

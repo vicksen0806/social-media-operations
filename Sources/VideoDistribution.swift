@@ -259,6 +259,8 @@ struct VideoDraft: Encodable, Sendable {
     let topics: [String]?
     var schedule: DistributionSchedule? = nil
     var youtubeMadeForKids: Bool? = nil
+    enum YouTubePass: String, Encodable { case prepare, finish }
+    var youtubePass: YouTubePass? = nil
 
     struct Cover: Encodable, Sendable {
         let ratio: String

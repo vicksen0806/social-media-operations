@@ -52,13 +52,19 @@ const safari = {
             return 'instagram-load-error';
         }
         if (mode === 'verify-passive' && port.lostFocus > 0) return 'caption-topics-editable';
-        if (mode === "caption-topics" && port.lostFocus === 0) return "caption-topics-ready";
+        if (mode === "caption-topics" && port.lostFocus === 0) {
+            if (port.recordTopicWork) {
+                port.topicAttempts++;
+                if (port.topicAttempts === 1) return 'caption-topics-yield';
+            }
+            return "caption-topics-ready";
+        }
         if (mode === 'caption-topics' && port.lostFocus > 0) {
             port.lostFocus--;
             return 'caption-topics-inactive';
         }
         events.push([mode, tab.url(), tab === activeTab]);
-        if (mode === 'probe-reusable' || mode === 'probe') return 'other';
+        if (mode === 'probe-reusable' || mode === 'probe') return tab === port.resume ? 'owned' : 'other';
         if (mode === 'begin') return 'transfer';
         if (mode === 'chunk') return 'received';
         if (mode === 'upload') {
@@ -72,6 +78,8 @@ const safari = {
             return port.pendingPreview ? 'wait' : 'available';
         }
         if (mode === 'verify-passive') {
+            if (port.changed && tab === port.resume) return 'needs-edit';
+            if (port.uploadPending && tab.url().includes('studio.youtube.com')) return 'editable';
             if (tab.url().includes('instagram.com') && port.instagramNeedsFocus) return 'instagram-preview-stalled';
             return port.pendingPreview ? 'editable' : 'ready';
         }
@@ -83,9 +91,16 @@ const safari = {
             if (port.reelDelay > 0) { port.reelDelay--; return "button"; }
             return port.reelFocus && activeTab !== tab ? "preview" : "available";
         }
-        if (mode === 'youtube-cover-step') return 'available';
+        if (mode === 'youtube-prepare') { port.prepared = tab; return 'prepared'; }
+        if (mode === 'youtube-prepared') return port.prepared === tab ? '{}' : 'changed';
+        if (mode === 'caption-topics-readback') return 'caption-topics-ready';
+        if (mode === 'youtube-cover-step') {
+            if (port.uploadPending) return 'uploading';
+            return port.now() < port.processingUntil ? 'wait' : 'available';
+        }
         if (mode === 'cover-begin') {
             if (port.youtubeCoverMissing && tab.url().includes('studio.youtube.com')) return 'wait';
+            if (tab === port.prepared) return 'buffered';
             return port.coverReceived ? 'finish' : 'transfer 0';
         }
         if (mode === 'cover-chunk') return 'received';
@@ -101,10 +116,10 @@ const safari = {
         return '';
     }
 };
-function run(platform, presentation, token = tokens[platform], covers = []) {
+function run(platform, presentation, token = tokens[platform], covers = [], options = {}) {
     let now = 0; port.now=()=>now; port.accepted = port.coverReceived = port.final = false;
     let read = false;
-    const payload = JSON.stringify({platform, size: 1, videoPath: '/media', body: 'Copy', fileName: 'test.mp4', covers});
+    const payload = JSON.stringify({platform, size: 1, videoPath: '/media', body: 'Copy', fileName: 'test.mp4', covers, ...options});
     const $ = () => ({writeToFileAtomicallyEncodingError() {}});
     $.NSString = {stringWithContentsOfFileEncodingError: path => ({isNil: () => false, value: path === '/data' ? payload : ''})};
     $.NSUTF8StringEncoding = 4;
@@ -147,11 +162,12 @@ assert.equal(run('facebook', 'background', '9', [{ratio:'9:16', bytes:'AA=='}]),
 assert.equal(activeTab, primary);
 assert.deepEqual(events.filter(([mode])=>mode==='cover-upload').map(row=>row[2]), [true]);
 port.youtubeCoverMissing = true;
-assert.equal(run('youtube', 'background', '8', [{ratio:'9:16', bytes:'AA=='}]), 'REVIEW_COVER');
+assert.match(run('youtube', 'background', '8', [{ratio:'9:16', bytes:'AA=='}]), /封面入口尚未就绪/);
+assert.equal(port.final, false);
 assert.equal(events.some(([mode])=>/^(?:post|publish|submit)$/.test(mode)), false);
 console.log('PASS: first-tab focus, all four handoffs, Facebook foreground handoff and immediate focus restore, one Instagram preview wake, focused Facebook cover handoff, no duplicate handoff, and no final submit.');
 
-console.log('PASS: YouTube publication-ready is READY when scheduling is off; a missing cover remains REVIEW_COVER.');
+console.log('PASS: YouTube publication-ready is READY when scheduling is off; missing picker leaves Details open.');
 
 port.youtubeCoverMissing = false;
 for (const [token,late,wrong] of [['1',false,false],['2',true,false],['3',true,true]]) {
@@ -282,3 +298,62 @@ for (const [id, failures] of [['3',1],['4',2],['5',3]]) {
         port.errorPage=0;
     });
 }
+
+const youtubeBatch = pass => run('youtube', 'background', '7', [{ratio:'9:16',bytes:'AA=='}],
+    {youtubePass:pass, topics:['example']});
+for (const phase of ['upload', 'processing']) test('YouTube yields during ' + phase + ' and finishes the exact tab last', () => {
+    const start = events.length;
+    port.uploadPending = phase === 'upload';
+    port.processingUntil = 240000;
+    assert.equal(youtubeBatch('prepare'), 'YOUTUBE_PENDING');
+    assert.ok(port.now() < 3000);
+    const first = events.slice(start).map(([mode]) => mode);
+    assert.ok(first.includes('caption-topics-readback'));
+    assert.ok(first.indexOf('caption-topics-readback') < first.indexOf('youtube-prepare'));
+    assert.equal(first.includes('cover-upload'), false);
+    assert.equal(first.includes('youtube-publish-screen'), false);
+    port.uploadPending = false;
+    port.reelDelay = 0;
+    assert.equal(run('facebook','background','f'), 'READY');
+    port.resume = port.prepared;
+    const count = tabs.length;
+    const at = events.length;
+    assert.equal(youtubeBatch('finish'), 'READY');
+    const final = events.slice(at);
+    assert.equal(tabs.length, count);
+    assert.ok(port.now() >= 240000);
+    assert.equal(final.some(([mode]) => ['begin','upload','chunk','verify','caption-topics','youtube-prepare','cover-chunk','publish'].includes(mode)), false);
+    assert.equal(final.filter(([mode]) => mode === 'cover-upload').length, 1);
+    assert.ok(final.filter(([mode]) => ['youtube-cover-step','cover-check'].includes(mode)).every(row => !row[2]));
+    assert.equal(activeTab, primary);
+    port.processingUntil = 0;
+    port.resume = null;
+});
+for (const cause of ['missing','changed','timeout']) test('YouTube deferred ' + cause + ' never uploads or advances', () => {
+    port.processingUntil = Infinity;
+    assert.equal(youtubeBatch('prepare'), 'YOUTUBE_PENDING');
+    port.resume = cause === 'missing' ? null : port.prepared;
+    port.changed = cause === 'changed';
+    if (port.changed) port.processingUntil = 0;
+    const count = tabs.length, offset = events.length;
+    const result = youtubeBatch('finish');
+    assert.match(result, {missing:/找不到原 YouTube/, changed:/原稿已变化/, timeout:/保留详情页/}[cause]);
+    assert.equal(tabs.length, count);
+    assert.equal(events.slice(offset).some(([mode]) => ['begin','chunk','upload','cover-upload','youtube-publish-screen'].includes(mode)), false);
+    port.changed = false;
+    port.processingUntil = 0;
+    port.resume = null;
+});
+
+test('A busy foreground and a yielded topic query cannot be mistaken for completed YouTube copy', () => {
+    port.topicAttempts = 0;
+    port.recordTopicWork = true;
+    port.uploadPending = true;
+    port.occupiedUntil = 3000;
+    assert.equal(youtubeBatch('prepare'), 'YOUTUBE_PENDING');
+    assert.equal(port.topicAttempts, 2);
+    assert.ok(port.now() >= 3000);
+    port.occupiedUntil = 0;
+    port.recordTopicWork = false;
+    port.uploadPending = false;
+});

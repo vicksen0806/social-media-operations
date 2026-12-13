@@ -70,7 +70,7 @@
         control.click();
         return true;
     }
-    function youtubeVisibility(state, audience, publishNow = false) {
+    function youtubeVisibility(state, audience, publishNow = false, audienceOnly = false) {
         const actionable = node => visible(node) && enabled(node) &&
             !node.closest('[hidden], [aria-hidden="true"], [inert]') && getComputedStyle(node).visibility !== "hidden";
         const dialog = unique(all(document, "ytcp-uploads-dialog").filter(actionable));
@@ -80,6 +80,7 @@
         const label = node => normalize(node.getAttribute("aria-label") || node.innerText).toLowerCase();
         const panel = find("ytcp-video-visibility-select");
         if (panel) {
+            if (audienceOnly) return "wait";
             if (!publishNow) return "available";
             const publicRadio = find('[name="PUBLIC"], input[value="PUBLIC"]', panel) ||
                 unique(all(panel, '[role="radio"]').filter(node => actionable(node) && ["public", "公开"].includes(label(node))));
@@ -105,6 +106,8 @@
             }
             if (!selected(yes) && !selected(no)) return "audience";
         }
+        // Keep Details mounted until the custom thumbnail has been handed off.
+        if (audienceOnly) return yes && no ? "selected" : "wait";
         const visibility = find('[test-id="REVIEW"]');
         if (click(state, visibility)) return "wait";
         const next = find("#next-button");
