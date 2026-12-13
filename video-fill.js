@@ -1553,6 +1553,19 @@
         presentBody === prefix || presentBody === prefix + expectedBody || presentBody === prefix + " " + expectedBody);
     const bodyConflict = bodyDifferent && Boolean(presentBody) && !autoCaption && !needsDraftSync;
 
+    // Draft.js may transiently report a partial caption during a focus
+    // handoff, then restore the file name. Never write over an unknown value.
+    if (draftJS && saved !== "ready" && !captionFlow) {
+        if (bodyConflict) {
+            delete fields.tikTokFocus;
+            fields.captionConflictAt ??= Date.now();
+            if (Date.now() - fields.captionConflictAt < 3500) return "wait";
+        } else {
+            delete fields.captionConflictAt;
+        }
+        if (!activePage()) delete fields.tikTokFocus;
+    }
+
     const uploadInProgress = () => find('[role="progressbar"], progress').some(progressPending);
     const uploadIndicator = () => find('[class*="upload-progress"], [class*="uploading"]').some(visible);
     if (douyinPost && (titleConflict || bodyConflict || (saved === "ready" && (titleDifferent || bodyDifferent)))) {
@@ -1631,9 +1644,24 @@
     }
     if (writeBody) {
         if (draftJS) {
-            editor.focus();
             const doc = editor.ownerDocument;
-            if (!doc.hasFocus() || doc.activeElement !== editor) return "needs-edit";
+            if (!activePage() || !editor.isConnected ||
+                (doc.activeElement !== editor && doc.activeElement?.matches?.('input,textarea,[contenteditable="true"]'))) {
+                delete fields.tikTokFocus;
+                return "needs-edit";
+            }
+            editor.focus();
+            if (!activePage() || doc.activeElement !== editor || readBody() !== presentBody) {
+                delete fields.tikTokFocus;
+                return "needs-edit";
+            }
+            const prior = fields.tikTokFocus;
+            if (prior?.editor !== editor || prior.text !== presentBody) {
+                fields.tikTokFocus = {editor, text:presentBody, at:Date.now()};
+                return "wait";
+            }
+            if (Date.now() - prior.at < 400) return "wait";
+            delete fields.tikTokFocus;
             if (captionTopics.writeDraftEditor(editor, bodyToWrite)) {
                 fields.bodyAt = Date.now();
                 if (repairTikTokCopy) {
@@ -1646,7 +1674,12 @@
                 .map(node => node.firstChild).filter(node => node?.nodeType === 3);
             const first = nodes[0];
             const last = nodes.at(-1);
-            if (!first || !last) throw Error("TikTok 描述的编辑选区还未就绪，请在 Safari 核对配文。");
+            if (!first || !last) {
+                fields.selectionMissingAt ??= Date.now();
+                if (Date.now() - fields.selectionMissingAt < 5000) return "wait";
+                throw Error("TikTok 描述的编辑选区还未就绪，请在 Safari 核对配文。");
+            }
+            delete fields.selectionMissingAt;
             const selection = doc.getSelection();
             if (fields.tikTokSelection !== editor || selection.anchorNode !== first || selection.focusNode !== last ||
                 selection.anchorOffset !== 0 || selection.focusOffset !== last.length) {
@@ -1685,9 +1718,8 @@
         fields.captionTopicFlow = {};
         return "caption-topics-editable";
     }
-    if (facebook && !(overseas.facebookPreviewReady() && overseas.manualPost())) {
-        return "editable";
-    }
+    if (facebook && !overseas.facebookPreviewReady()) return "editable";
+    if (facebook && !overseas.manualPost()) return "facebook-post-pending";
     if (draft.platform === "tiktok" && !overseas.tiktokUploadReady()) return "editable";
     if (youtube && !youtubeUploadComplete) return "editable";
     if (draft.platform === "instagram" && !overseas.instagramReviewReady()) {

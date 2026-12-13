@@ -391,3 +391,52 @@ test("Facebook delayed saved image is observed only after a prior verified Save,
     assert.equal(flow.confirmed,true);
     assert.equal(p.changes.length,1);
 });
+
+function focusFixture() {
+    const p=composer();
+    p.receive(bytes);
+    assert.equal(p.step("upload"), "submitted");
+    const {context,caption}=p;
+    let now=10000, writes=0;
+    context.Date={now:()=>now};
+    context.captionTopics={writeDraftEditor:(_,text)=>{writes++;caption.value=text;return true;}};
+    const doc=context.document;
+    Object.assign(caption,{value:"sample", isConnected:true, ownerDocument:doc,
+        matches:s=>s.includes(".public-DraftEditor-content"),
+        querySelectorAll:s=>s.includes("data-block")?[{textContent:caption.value}]:[],
+        focus:()=>doc.activeElement=caption});
+    return {...p,tick:n=>now+=n, writes:()=>writes};
+}
+test("TikTok waits for stable focus and rechecks the file stem after an interrupted edit",()=>{
+    const p=focusFixture();
+    assert.equal(p.step("verify"),"wait");
+    p.context.document.visibilityState="hidden";
+    p.tick(700);
+    assert.equal(p.step("verify"),"needs-edit");
+    p.caption.value="sam";
+    assert.equal(p.step("verify-passive"),"wait");
+    p.tick(1200);
+    p.caption.value="sample";
+    p.context.document.visibilityState="visible";
+    assert.equal(p.step("verify"),"wait");
+    assert.equal(p.writes(),0);
+    p.tick(500);
+    assert.equal(p.step("verify"),"wait");
+    assert.equal(p.writes(),1);
+    assert.equal(p.caption.value,"text");
+    assert.equal(p.changes.length,1);
+});
+test("TikTok leaves another focused input and manual captions alone",()=>{
+    const p=focusFixture();
+    p.context.document.activeElement={matches:()=>true};
+    assert.equal(p.step("verify"),"needs-edit");
+    p.context.document.activeElement=null;
+    p.step("verify");
+    p.tick(500);
+    p.caption.value="human text";
+    assert.equal(p.step("verify"),"wait");
+    p.tick(3600);
+    assert.throws(()=>p.step("verify-passive"),/正文与 Markdown 不一致/);
+    assert.equal(p.caption.value,"human text");
+    assert.equal(p.writes(),0);
+});

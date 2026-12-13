@@ -664,6 +664,11 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                 if (covered === "foreground-busy") { delay(0.25); continue; }
             }
             let result = poll("verify-passive");
+            if (facebook && result === "facebook-post-pending") {
+                showStage("Facebook 视频已有预览，等待发布按钮可用");
+                delay(0.8);
+                continue;
+            }
             if (result === "instagram-intake-stalled") {
                 if (!instagramFocused) {
                     withForeground(() => {
@@ -706,9 +711,17 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                 };
                 result = draft.platform === "tiktok" ? withForeground(() =>
                     waitFor(() => {
+                        if (!isCurrentCaptionTab()) {
+                            showStage("等待 TikTok 编辑器恢复焦点");
+                            return "focus-lost";
+                        }
                         const value = fillCopy();
                         return value !== "wait" && value !== "needs-edit" ? value : undefined;
-                    }, 2500, 0.2), {temporary: true}) : withEditor(fillCopy);
+                    }, 3500, 0.2), {temporary: true}) : withEditor(fillCopy);
+                if (result === "focus-lost") {
+                    delay(1);
+                    continue;
+                }
             }
             if (result === "caption-topics-editable" ||
                 (result === "ready" && captionPicker && draft.topics?.length && !captionTopicsChecked && !captionTopicWarning)) {
