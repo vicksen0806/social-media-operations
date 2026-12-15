@@ -3,7 +3,6 @@ import CryptoKit
 import IOKit.pwr_mgt
 import ServiceManagement
 import SwiftUI
-import UserNotifications
 
 struct MuseDailyWindow: Codable, Equatable {
     let start: Int
@@ -95,7 +94,6 @@ final class MuseTrigger: ObservableObject {
     var conversationHold: MuseScheduleHold? {
         thread.flatMap { holds[Self.receiptThreadHash($0)] }
     }
-    private let notificationDelegate = MuseNotificationDelegate()
     private let preferences: UserDefaults
     private let historyStore: MuseDeliveryHistory
     private var historyRefreshTask: Task<Void, Never>?
@@ -105,7 +103,6 @@ final class MuseTrigger: ObservableObject {
     private var sleepAssertion: IOPMAssertionID = 0
     private var scheduleActivity: NSObjectProtocol?
     private let browser = MuseBrowser()
-    @Published private(set) var launchesAtLogin = SMAppService.mainApp.status == .enabled
 
     init() {
         let releasePreferences = StudioPreferences.store
@@ -127,11 +124,23 @@ final class MuseTrigger: ObservableObject {
             historyStore = releaseHistory
         }
         self.preferences = preferences
+        // Retire the legacy main-app login item once. Leave later manual choices alone.
+        let migrationKey = "museLegacyLoginItemRetired"
+        if !preferences.bool(forKey: migrationKey) {
+            let service = SMAppService.mainApp
+            do {
+                if service.status == .enabled || service.status == .requiresApproval {
+                    try service.unregister()
+                }
+                preferences.set(true, forKey: migrationKey)
+            } catch {
+                NSLog("Could not retire legacy login item: %@", error.localizedDescription)
+            }
+        }
         if let data = preferences.data(forKey: Self.holdsKey),
            let saved = try? JSONDecoder().decode([String: MuseScheduleHold].self, from: data) {
             holds = saved
         }
-        UNUserNotificationCenter.current().delegate = notificationDelegate
         let savedThread = preferences.string(forKey: Self.threadKey)
         let previous = (1...7).reversed().compactMap {
             UserDefaults(suiteName: StudioPreferences.domain + ".trial.\($0)")
@@ -262,7 +271,7 @@ final class MuseTrigger: ObservableObject {
         resolveHold(for: Self.receiptThreadHash(thread), status: "已确认会话可继续，等待下一轮")
     }
 
-    private func deferHeldCycles(_ due: [(Int, ScheduledMessage)], now: Date) async {
+    private func deferHeldCycles(_ due: [(Int, ScheduledMessage)], now: Date) {
         guard let thread, var hold = conversationHold, !due.isEmpty else { return }
         let threadHash = Self.receiptThreadHash(thread)
         for (_, message) in due {
@@ -272,34 +281,7 @@ final class MuseTrigger: ObservableObject {
         let trackedID = messages.contains(where: { $0.id == hold.scheduleID }) ? hold.scheduleID : messages.first?.id
         guard due.contains(where: { $0.1.id == trackedID && $0.1.dailyWindow?.contains(now) != false }) else { return }
         hold.missedCycles += 1
-        let shouldNotify = hold.missedCycles >= 2 && !hold.notified
         saveHold(hold, for: threadHash)
-        if shouldNotify {
-            let center = UNUserNotificationCenter.current()
-            let settings = await center.notificationSettings()
-            guard holds[threadHash]?.attemptID == hold.attemptID, task != nil else { return }
-            guard settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else {
-                status = "Muse 已连续错过两个发送周期。可启用排程异常通知。"
-                return
-            }
-            let last = history.filter {
-                $0.source == .automatic && $0.outcome == .confirmed && $0.threadHash == threadHash
-            }
-                .map(\.historyTime).max()?.formatted(date: .abbreviated, time: .shortened) ?? "暂无记录"
-            let minutes = max(1, Int(now.timeIntervalSince(hold.startedAt) / 60))
-            let content = UNMutableNotificationContent()
-            content.title = "Muse 已连续跳过两个发送周期"
-            content.body = "已等待 \(minutes) 分钟，\(hold.summary)。最近成功 \(last)。"
-            do {
-                try await center.add(UNNotificationRequest(identifier: hold.attemptID.uuidString, content: content, trigger: nil))
-                if var current = holds[threadHash], current.attemptID == hold.attemptID {
-                    current.notified = true
-                    saveHold(current, for: threadHash)
-                }
-            } catch {
-                status = "Muse 已连续跳过两个发送周期。可在系统设置中检查通知权限。"
-            }
-        }
     }
 
     private static func receiptThreadHash(_ thread: String) -> String {
@@ -370,23 +352,6 @@ final class MuseTrigger: ObservableObject {
         NSWorkspace.shared.open([url], withApplicationAt: chrome, configuration: .init()) { _, _ in }
     }
 
-    func toggleLaunchAtLogin() {
-        do {
-            if launchesAtLogin {
-                try SMAppService.mainApp.unregister()
-            } else {
-                try SMAppService.mainApp.register()
-            }
-            launchesAtLogin = SMAppService.mainApp.status == .enabled
-            if SMAppService.mainApp.status == .requiresApproval {
-                status = "请在系统设置「通用 → 登录项」允许 Studio"
-                SMAppService.openSystemSettingsLoginItems()
-            }
-        } catch {
-            status = "无法更新登录项：" + error.localizedDescription
-        }
-    }
-
     func test() {
         _ = beginSend(Self.testMessage, source: .test)
     }
@@ -420,15 +385,6 @@ final class MuseTrigger: ObservableObject {
     func start() {
         guard task == nil, activeSend == nil, !busy, thread != nil else { return }
         beginSchedule(sendImmediately: conversationHold == nil)
-    }
-
-    func enableScheduleNotifications() async {
-        do {
-            let allowed = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
-            status = allowed ? "已允许 Muse 排程通知" : "可在系统设置的通知中允许此工具"
-        } catch {
-            status = "无法申请 Muse 排程通知权限"
-        }
     }
 
     private func beginSchedule(resuming dueDates: [UUID: Date] = [:], sendImmediately: Bool = false) {
@@ -495,7 +451,7 @@ final class MuseTrigger: ObservableObject {
             return (index + 1, message)
         }
         if conversationHold != nil {
-            await deferHeldCycles(due, now: now)
+            deferHeldCycles(due, now: now)
             return
         }
         _ = await sendSequence(due, advancesDueDate: true)
@@ -854,8 +810,6 @@ struct MuseTriggerView: View {
                         .disabled(trigger.thread == nil || trigger.busy || trigger.messages.isEmpty || trigger.messages.contains { $0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
                 }
             }
-            Button(trigger.launchesAtLogin ? "关闭登录时启动" : "登录时启动 Studio", action: trigger.toggleLaunchAtLogin)
-            Button("启用排程异常通知") { Task { await trigger.enableScheduleNotifications() } }
             if let hold = trigger.conversationHold, !trigger.busy {
                 Text("\(hold.summary) · 已跳过 \(hold.missedCycles) 个发送周期")
                     .foregroundStyle(.orange)
@@ -1011,13 +965,6 @@ private struct MuseDailyWindowEditor: View {
                 .frame(width: 270)
             }
         }
-    }
-}
-
-private final class MuseNotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
-    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async
-        -> UNNotificationPresentationOptions {
-        [.banner, .list]
     }
 }
 

@@ -8,7 +8,6 @@ struct MuseScheduleHold: Codable {
     var turnID: String?
     var receiptState = "waitingForReceipt"
     var missedCycles = 0
-    var notified = false
 
     var summary: String {
         switch receiptState {
