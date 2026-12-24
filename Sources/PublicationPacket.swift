@@ -398,9 +398,17 @@ struct PublicationPacket {
         return post
     }
 
-    static func prepare(images: [URL], markdown: URL, platform: DraftPlatform, topics: [String]? = nil) throws -> DistributionJob {
+    static func prepare(images: [URL], markdown: URL, platform: DraftPlatform, topics: [String]? = nil, previewText: String? = nil) throws -> DistributionJob {
         if platform == .x && images.count > 4 { throw DistributionError.message("X 单篇最多 4 张配图") }
         let text = try String(contentsOf: markdown, encoding: .utf8)
+        if markdown.pathExtension.lowercased() == "txt" {
+            guard [.xiaohongshu, .douyin].contains(platform), previewText == text else {
+                throw DistributionError.message("请重新读取图文 TXT，核对预览后再填稿。")
+            }
+            let note = try ShopNote(text)
+            return try prepare(images: images, text: note.post.title + "\n\n" + note.post.body,
+                               posts: [platform.rawValue: note.post], markdown: markdown, scope: platform)
+        }
         let post = try imagePost(text, platform: platform)
         // Reuse an older packet only when it can produce the same valid draft for this channel.
         if topics == nil, let shared = try? parse(text), shared[platform.rawValue] != nil,
@@ -427,7 +435,10 @@ struct PublicationPacket {
         let withinProject = parent.deletingLastPathComponent().standardizedFileURL.path.caseInsensitiveCompare(root.standardizedFileURL.path) == .orderedSame &&
             (ProjectAssets.isProject(parent) || fm.fileExists(atPath:parent.appendingPathComponent("run.json").path) || parent.lastPathComponent == "golden-retriever-relief")
         let linked = withinProject || project != nil
-        let directory = linked ? ProjectAssets.articles(parent) : ProjectAssets.records.appendingPathComponent("standalone")
+        let directory = markdown.pathExtension.lowercased() == "txt"
+            ? fm.temporaryDirectory
+                .appendingPathComponent(Bundle.main.bundleIdentifier ?? "Studio").appendingPathComponent("ShopDrafts")
+            : linked ? ProjectAssets.articles(parent) : ProjectAssets.records.appendingPathComponent("standalone")
         try fm.createDirectory(at:directory,withIntermediateDirectories:true)
         var fingerprint = SHA256()
         if let scope { fingerprint.update(data: Data(("channel:" + scope.rawValue).utf8)) }

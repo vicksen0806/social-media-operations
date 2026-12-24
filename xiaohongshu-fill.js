@@ -92,6 +92,13 @@
     try { return JSON.parse(anchor.dataset.topic).name; } catch { return null; }
   }
 
+  // Only offer the brand creation row after the full existing-topic search.
+  function shopTopic(tag, options, finished) {
+    const existing = options.find(option => !option.create && option.name === tag);
+    if (existing || !finished || tag !== "STATIQ") return existing;
+    return options.find(option => option.create && option.name === tag);
+  }
+
   function topicOptions() {
     return [...document.querySelectorAll("#creator-editor-topic-container .item")]
       .filter(visible)
@@ -182,7 +189,8 @@
       if (!onPublishPage() || editor !== bodyField()) throw new Error("编辑页已切换，请核对当前笔记。");
       const query = "#" + tag;
       const matcher = typeof topicMatching === "undefined" ? null : topicMatching;
-      const search = matcher ? matcher.searchName(tag) : tag.replace(/[A-ZＡ-Ｚ]/g, letter => letter.toLowerCase());
+      const exact = automatic?.draft?.exactTopics === true;
+      const search = exact ? tag : matcher ? matcher.searchName(tag) : tag.replace(/[A-ZＡ-Ｚ]/g, letter => letter.toLowerCase());
       const anchors = topicAnchors(editor);
       if (anchors.some(a => topicName(a) === tag)) continue;
       editor.focus();
@@ -190,7 +198,19 @@
       const lastBlock = editor.lastElementChild;
       selection.selectAllChildren(lastBlock?.matches("p,div") ? lastBlock : editor);
       selection.collapseToEnd();
-      if (!/\s$/.test(editor.textContent) && editor.textContent) document.execCommand("insertText", false, " ");
+      if (exact && tag === tags[0]) {
+        // Start a real paragraph in the rich-text editor, not a trailing space.
+        if (!lastBlock || lastBlock.textContent.trim()) {
+          document.execCommand("insertParagraph", false);
+          await delay(60);
+          if (editor !== bodyField() || !onPublishPage() || !editor.lastElementChild ||
+              editor.lastElementChild === lastBlock || editor.lastElementChild.textContent.trim()) {
+            throw new Error("未能为话题另起一行，请在编辑页核对。");
+          }
+        }
+        selection.selectAllChildren(editor.lastElementChild);
+        selection.collapseToStart();
+      } else if (!/\s$/.test(editor.textContent) && editor.textContent) document.execCommand("insertText", false, " ");
       if (!document.execCommand("insertText", false, "#")) throw new Error("请点编辑器的「话题」手动选择。");
       await delay(16);
       const checkEditor = () => {
@@ -233,6 +253,7 @@
           if (JSON.stringify(names) !== JSON.stringify(before)) alternatives = [...new Set(names)].slice(0, 5);
           createSeen ||= matcher ? matcher.offersCreation(tag, options) : options.some(option => option.create &&
             (!option.name || option.name.toLowerCase() === tag.toLowerCase()));
+          if (exact) return shopTopic(tag, options, false)?.item;
           if (!matcher) return options.find(option => !option.create && option.name === tag)?.item;
           const reserved = anchors.map(topicName).concat(tags.filter(name => name !== tag));
           const result = matcher.xhsSearch(timing, tag, activeQuery, options, reserved, Date.now() - since);
@@ -243,7 +264,16 @@
         return match === empty ? null : match;
       }
       let match = await findMatch(priorNames);
-      while (!match) {
+      let creating = false;
+      if (!match && exact && tag === "STATIQ") {
+        checkEditor();
+        if (!editor.textContent.endsWith(query)) throw new Error("正文已变化，请核对品牌话题。");
+        const row = shopTopic(tag, topicOptions(), true);
+        match = row?.item;
+        creating = !!row?.create;
+        if (creating) show("正在新建 " + query);
+      }
+      while (!match && !exact) {
         const nextQuery = matcher ? matcher.nextQuery(tag, activeQuery) : (activeQuery !== query ? tag : null);
         if (!nextQuery) break;
         const next = "#" + nextQuery;
@@ -265,9 +295,17 @@
             throw new Error("已点选 " + query + "，网页还未确认，请核对编辑器中的话题。");
           }
         }
+        if (creating) topicNotes.push("已选择新建 " + query + "，编辑器已确认关联。");
         const note = selected && matcher.receipt(tag, selected, "#", activeQuery);
         if (note) topicNotes.push(note);
         confirmed.push("#" + (selected?.name ?? tag));
+      } else if (exact) {
+        checkEditor();
+        if (!editor.textContent.endsWith(query) || !document.execCommand("insertText", false, " ") ||
+            !editor.textContent.trimEnd().endsWith(query)) {
+          throw new Error("请核对正文末尾 " + query);
+        }
+        topicNotes.push(query + " 未找到同名话题，已保留原文，请手动核对。");
       } else {
         if (!clearQuery(editor, activeQuery)) throw new Error("未确认话题，请核对正文末尾的搜索词。");
         const warning = matcher ? matcher.skipped(tag, createSeen ? [{create:true}] : []) :

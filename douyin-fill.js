@@ -68,7 +68,7 @@
         state = window.__cwDyTopicState = {token,index:0,phase:"body",at:Date.now(),choices:[],notes:[],warnings:[]};
         if (prefix) {
             focusEnd();
-            paste(prefix+(tags.length?"\n\n":""));
+            paste(prefix+(tags.length ? (draft.exactTopics ? "\n" : "\n\n") : ""));
         }
         return "CHECK";
     }
@@ -86,7 +86,20 @@
             return "READY";
         }
         focusEnd();
-        state.query = "#" + topicMatching.searchName(tag);
+        if (draft.exactTopics && state.index === 0 && prefix) {
+            const tail = () => [...editor.querySelectorAll(".ace-line")].pop();
+            if (normalize(tail()?.textContent || "")) {
+                if (state.lineRequested) {
+                    if (waited(1800)) throw Error("话题未能另起一行，请手动核对。");
+                    return "WAIT";
+                }
+                state.lineRequested = true;
+                document.execCommand("insertParagraph", false);
+                advance("body");
+                return "CHECK";
+            }
+        }
+        state.query = draft.exactTopics ? tag : "#" + topicMatching.searchName(tag);
         state.createSeen = false;
         advance("toolbar");
         return "CHECK";
@@ -110,7 +123,9 @@
             return {node, name: topicMatching.name(label.textContent), metrics: node.innerText, create: topicMatching.isCreate(node.innerText)};
         });
         const reserved = state.choices.filter(Boolean).concat(tags.filter(name => name !== tag));
-        const selected = topicMatching.choose(tag, candidates, {query: state.query, reserved});
+        const selected = draft.exactTopics
+            ? candidates.filter(row => !row.create && "#" + row.name === tag).map(row => ({...row, tier:0}))[0]
+            : topicMatching.choose(tag, candidates, {query: state.query, reserved});
         state.createSeen ||= topicMatching.offersCreation(tag, candidates);
         if (selected && topicMatching.ready(state, candidates, Date.now() - state.at) &&
             (selected.tier === 0 || waited(1400))) {
@@ -120,6 +135,14 @@
             advance("selected");
         } else if (waited(selected ? 3800 : 3000) || (!selected &&
             (topicMatching.emptyPrefixExpired(tag, state.query, Date.now()-state.at) || (waited(1500) && state.createSeen)))) {
+            if (draft.exactTopics) {
+                focusEnd();
+                paste(" ");
+                state.notes.push(tag + " 未确认同名话题，已保留原文，请手动核对。");
+                state.index++;
+                advance("body");
+                return "CHECK";
+            }
             if (!clearProbe(state.query)) throw Error("请在 Safari 清除未关联的话题 " + state.query + "。");
             const nextQuery = !selected && topicMatching.nextQuery(tag, state.query);
             if (nextQuery) {
@@ -134,7 +157,7 @@
         }
     } else if (state.phase==="selected") {
         if (native(state.choices[state.index]) && body()===expected(state.index+1)) {
-            const note = topicMatching.receipt(topicMatching.name(tag), state.selected, "#", state.query);
+            const note = !draft.exactTopics && topicMatching.receipt(topicMatching.name(tag), state.selected, "#", state.query);
             if (note) state.notes.push(note);
             state.index++;
             advance("body");

@@ -1,0 +1,10 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const src = require('node:fs').readFileSync(require('node:path').join(__dirname,'..','xiaohongshu-fill.js'),'utf8');
+const pick = require('node:vm').runInNewContext('('+src.match(/function shopTopic[^]*?\n  }/)[0]+')');
+const create = {name:'STATIQ',create:true}, existing = {name:'STATIQ',create:false};
+test('prefer existing even when creation appears first',()=>assert.equal(pick('STATIQ',[create,existing],true),existing));
+test('wait for search',()=>assert.equal(pick('STATIQ',[create],false),undefined));
+test('create only the exact brand',()=>assert.equal(pick('STATIQ',[{name:'Stati'},create],true),create));
+test('no unrelated creation',()=>assert.equal(pick('小众包包',[{name:'小众包包',create:true}],true),undefined));
+test('ignore stale suggestion',()=>assert.equal(pick('STATIQ',[{name:'STATI',create:true}],true),undefined));

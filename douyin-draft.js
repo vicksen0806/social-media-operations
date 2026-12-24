@@ -129,7 +129,7 @@ function prepare([payloadPath, editorPath, token, profile]) {
     wait(()=> (tab.url()||"").split(/[?#]/)[0]===post,100,"抖音还未进入图文编辑页，请检查图片上传状态。");
     const script=readFile(editorPath).trim();
     const matcher = readFile(editorPath.replace(/[^/]+$/, "topic-matching.js"));
-    const text=JSON.stringify({title:payload.title,body:payload.body,count:payload.images?.length ?? 2});
+    const text=JSON.stringify({title:payload.title,body:payload.body,exactTopics:payload.exactTopics===true,count:payload.images?.length ?? 2});
     const tailTopics = payload.body.match(/(?:^|\s)((?:#[^#\s]+\s*)+)$/u)?.[1].trim().split(/\s+/) || [];
     const topicSearchTime = tailTopics.reduce((time, tag) => time + 10 + Array.from(tag).length * 5, 45);
     // The upload form and editor share a document during the site's SPA transition.

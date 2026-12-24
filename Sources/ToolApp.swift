@@ -37,6 +37,28 @@ enum StudioEntry {
             await HotspotWire.run()
             return
         }
+        if args.first == "--check-shop", args.count == 2 {
+            do {
+                let project = try VideoMaterials.loadProject(URL(fileURLWithPath: args[1], isDirectory: true))
+                guard let file = project.markdown, file.pathExtension.lowercased() == "txt",
+                      let images = project.media?.images else { throw DistributionError.message("请选择图文项目") }
+                let text = try String(contentsOf: file, encoding: .utf8)
+                let note = try ShopNote(text)
+                for channel in [DraftPlatform.xiaohongshu, .douyin] {
+                    let job = try PublicationPacket.prepare(images: images, markdown: file, platform: channel, previewText: text)
+                    let payload = try job.safariDraft(channel)
+                    guard let fields = try JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any],
+                          fields["title"] as? String == note.title, fields["body"] as? String == note.post.body,
+                          fields["exactTopics"] as? Bool == true, fields["schedule"] == nil, let data = fields["images"] as? [String], data.count == images.count,
+                          job.inputs.publicationChannels == [channel.rawValue] else { throw DistributionError.message("填稿数据不一致") }
+                }
+                print(images.map(\.lastPathComponent), note.title, note.post.body, separator: "\n")
+            } catch {
+                FileHandle.standardError.write(Data((error.localizedDescription+"\n").utf8))
+                exit(1)
+            }
+            return
+        }
         if args.first == "--prepare-publication" {
             do {
                 var files=Array(args.dropFirst())

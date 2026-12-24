@@ -158,6 +158,7 @@ struct VideoMaterials {
         let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: Array(keys),
                                                                options: .skipsHiddenFiles)
             .filter { (try? $0.resourceValues(forKeys: keys).isRegularFile) == true }
+        if let shop = try ShopNote.project(folder, files: files) { return shop }
         let movies = files.filter { isVideo($0) }
         let exports = movies.filter { file in
             let words = file.deletingPathExtension().lastPathComponent.lowercased()

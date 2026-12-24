@@ -65,13 +65,48 @@ struct DistributionView: View {
     @State private var stopped = false
     @State private var preview: VideoDraftPlatform?
 
+    @State private var shopDouyin = SafariTarget.none
+    @State private var shopAccount = SafariTarget.second
+    private var shop: Bool { materials.markdown?.pathExtension.lowercased() == "txt" }
+
+    @ViewBuilder private var shopPreview: some View {
+        let note = try? ShopNote(copy)
+        HStack(alignment: .top) {
+            Text("标题").fontWeight(.medium).frame(width: 90, alignment: .leading)
+            Text(note?.title ?? "待检查").bold().textSelection(.enabled)
+        }
+        HStack(alignment: .top) {
+            Text("配文").fontWeight(.medium).frame(width: 90, alignment: .leading)
+            VStack(alignment: .leading, spacing: 8) {
+                Text(note?.body ?? "请检查笔记格式").fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Text(materials.markdown?.lastPathComponent ?? "").foregroundStyle(.secondary)
+                    Button("重新读取", action: reloadCopy)
+                }
+            }.textSelection(.enabled)
+        }
+        HStack(alignment: .top) {
+            Text("话题").fontWeight(.medium).frame(width: 90, alignment: .leading)
+            Text(note?.hashtags ?? "").foregroundStyle(Color.accentColor)
+                .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+        }
+        Text("两平台共用同一份图文，仅填入所选账号，核对后请手动发布。").font(.caption).foregroundStyle(.secondary)
+    }
+
+    private var shopButton: String {
+        let targets = destinations
+        return targets.count == 1 ? "填入" + targets[0].platform.name : "填入所选平台"
+    }
+
     private var platforms: [VideoDraftPlatform] {
+        if shop { return [.xiaohongshu, .douyin] }
         let order: [VideoDraftPlatform] = [.douyin, .xiaohongshu, .bilibili, .x]
         return order + VideoDraftPlatform.overseas
     }
 
     private func account(_ platform: VideoDraftPlatform) -> Binding<SafariTarget> {
-        switch platform {
+        if shop { return platform == .douyin ? $shopDouyin : $shopAccount }
+        return switch platform {
         case .x: $xAccount
         case .xiaohongshu: $xhsAccount
         case .douyin: $douyinAccount
@@ -84,6 +119,7 @@ struct DistributionView: View {
     }
 
     private func topicIssue(for platform: VideoDraftPlatform) -> String? {
+        if shop { return nil }
         do {
             _ = try PublicationTopics.routed(topicInputs, to: platform)
             if platform == .youtube, let post = try? post(for: platform) {
@@ -164,7 +200,19 @@ struct DistributionView: View {
                             .disabled(!canClearInputs)
                             .help("清空当前项目、文件和话题")
                     }
-                    mediaInputs
+                    if shop {
+                        ScrollView(.horizontal) {
+                            HStack(spacing: 12) {
+                                ForEach(materials.media?.images ?? [], id: \.self) { file in
+                                    VStack {
+                                        ProjectThumbnail(url: file, width: 82, height: 105)
+                                        Text(file.lastPathComponent).font(.caption)
+                                    }
+                                }
+                            }
+                        }
+                    } else { mediaInputs }
+                    if shop { shopPreview } else {
                     sourceRow("配文", file: materials.markdown, action: chooseCopy, reload: reloadCopy) {
                         materials.markdown = nil
                         copy = ""
@@ -179,6 +227,7 @@ struct DistributionView: View {
                         }
                     }
                     scheduleControls
+                    }
                     if !choosingError.isEmpty {
                         Text(choosingError).font(.caption).foregroundStyle(.red).textSelection(.enabled)
                     }
@@ -192,7 +241,7 @@ struct DistributionView: View {
                     }
                     ForEach(platforms, id: \.self, content: platformRow)
                     Divider()
-                    SystemTimeZoneControl(switching: $switchingTimeZone).disabled(running)
+                    if !shop && Bundle.main.object(forInfoDictionaryKey: "StudioTimeZoneHelperIdentifier") != nil { SystemTimeZoneControl(switching: $switchingTimeZone).disabled(running) }
                     HStack {
                         if hasDistributionInput || running || scheduleFailure != nil {
                             Text(scheduleFailure ?? blocker ?? "检查各平台草稿后，可在 Safari 发布。")
@@ -207,7 +256,7 @@ struct DistributionView: View {
                                 task.cancel()
                             }.disabled(stopping)
                         } else {
-                            Button("一键分发", action: requestDistribution)
+                            Button(shop ? shopButton : "一键分发", action: requestDistribution)
                                 .buttonStyle(.borderedProminent)
                                 .disabled(blocker != nil)
                         }
@@ -228,6 +277,12 @@ struct DistributionView: View {
                 }
             }
         )
+        .onAppear {
+            let args = CommandLine.arguments
+            if materials.project == nil, args.count == 3, args[1] == "--preview-shop" {
+                loadFolder(URL(fileURLWithPath: args[2], isDirectory: true))
+            }
+        }
         .coordinateSpace(name: distributionSpace)
         .confirmationDialog("接近预设发布时间", isPresented: $scheduleChoice, titleVisibility: .visible) {
             Button("只填稿，手动发布") { distribute(useSchedule: false) }
@@ -392,12 +447,12 @@ struct DistributionView: View {
                         .lineLimit(1).frame(width: 102, alignment: .leading)
                         .help(coverHint)
                 }
-                topicField(platform)
+                if shop { Spacer() } else { topicField(platform) }
                 if (try? post(for: platform)) != nil {
                     Button("查看配文") { preview = platform }.buttonStyle(.link)
                 }
                 Picker(platform.name + "分发账号", selection: account(platform)) {
-                    ForEach(SafariTarget.allCases, id: \.self) { target in
+                    ForEach(shop ? [SafariTarget.none, .first, .second] : SafariTarget.allCases, id: \.self) { target in
                         Text(target == .none ? "不分发" : target.displayName).tag(target)
                     }
                 }.labelsHidden().frame(width: 145).disabled(running)
@@ -455,6 +510,7 @@ struct DistributionView: View {
     }
 
     private func post(for platform: VideoDraftPlatform) throws -> PublicationPacket.Post {
+        if shop { return try ShopNote(copy).post }
         let post: PublicationPacket.Post
         if materials.media?.images.isEmpty == false {
             guard let channel = DraftPlatform(rawValue: platform.rawValue) else {
@@ -502,12 +558,23 @@ struct DistributionView: View {
 
     private func chooseProject() {
         guard let folder = pick(types: [], directory: true).first else { return }
+        loadFolder(folder)
+    }
+
+    private func loadFolder(_ folder: URL) {
         do {
             let selected = try VideoMaterials.loadProject(folder)
             let text = try selected.markdown.map(readCopy) ?? ""
             if selected.project != materials.project { topicInputs.removeAll() }
             materials = selected
-            applyCopy(text)
+            if selected.markdown?.pathExtension.lowercased() == "txt" {
+                topicInputs.removeAll()
+                copy = text
+                scheduleEnabled = false
+                shopDouyin = .none
+                shopAccount = .second
+                resetResults()
+            } else { applyCopy(text) }
         } catch { choosingError = error.localizedDescription }
     }
 
@@ -624,7 +691,8 @@ struct DistributionView: View {
         let markdown = materials.markdown
         let covers = materials.covers
         let topicInputs = topicInputs
-        let preset = useSchedule && scheduleEnabled ? schedulePreset : nil
+        let previewText = shop ? copy : nil
+        let preset = !shop && useSchedule && scheduleEnabled ? schedulePreset : nil
         let customDate = scheduledDate
         resetResults()
         running = true
@@ -693,7 +761,7 @@ struct DistributionView: View {
                                     return Draft.video(videoDraft, token)
                                 }
                                 if let markdown, let channel = DraftPlatform(rawValue: platform.rawValue) {
-                                    let job = try PublicationPacket.prepare(images: media.images, markdown: markdown, platform: channel, topics: routed)
+                                    let job = try PublicationPacket.prepare(images: media.images, markdown: markdown, platform: channel, topics: routed, previewText: previewText)
                                     return Draft.photos(job, channel)
                                 }
                                 throw DistributionError.message("请检查视频与配文。")

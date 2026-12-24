@@ -67,6 +67,7 @@ extension DistributionJob {
         let preview: Data?
         let images: [Data]?
         let display: Data?
+        let exactTopics: Bool?
     }
 
     private func post(for platform: DraftPlatform) throws -> Copy.Post {
@@ -105,7 +106,8 @@ extension DistributionJob {
         if platform == .x, let ordered, ordered.count > 4 { throw DistributionError.message("X 单篇最多 4 张配图，请为 X 准备单独发布稿") }
         let draft = try SafariDraft(format: "content-workflows." + (platform == .xiaohongshu ? "xhs" : platform.rawValue) + ".v1", title: post.title, body: post.body,
             order: ordered == nil && platform != .x ? png(cover) : nil, preview: ordered == nil && platform == .xianyu ? png(vectorPreview) : nil,
-            images: ordered?.map(png), display: ordered == nil ? png(display) : nil)
+            images: ordered?.map(png), display: ordered == nil ? png(display) : nil,
+            exactTopics: [.xiaohongshu, .douyin].contains(platform) && inputs.styleFile.pathExtension.lowercased() == "txt" ? true : nil)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.withoutEscapingSlashes, .sortedKeys]
         return try String(decoding: encoder.encode(draft), as: UTF8.self)
