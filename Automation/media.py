@@ -1,0 +1,226 @@
+"""Route requests to one compatible Studio build. Never retry a side effect."""
+import argparse
+import json
+import os
+from pathlib import Path
+import plistlib
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+HOME = Path.home()
+ROOT = HOME / 'Documents/Project/ecommerce-assets'
+
+
+def resolve(tool):
+    """Dispatch back to the calling bundle only. No cross-version retries."""
+    exe = Path(tool)
+    if not exe.is_absolute() or exe.parts[-3:] != ('Contents', 'MacOS', 'Tool'):
+        raise ValueError('需要应用内 Tool 的绝对路径')
+    app = exe.parents[2]
+    info = plistlib.loads((app / 'Contents/Info.plist').read_bytes())
+    trial = info.get('StudioBetaNumber') is not None
+    version = info.get('CFBundleShortVersionString', '')
+    if (app.is_symlink() or exe.is_symlink() or not exe.is_file() or not os.access(exe, os.X_OK)
+            or info.get('CFBundleExecutable') != 'Tool'
+            or info.get('StudioPrivateTool') != 'media'
+            or info.get('CFBundleIdentifier') != 'local.studio.private.media' + ('.beta.8' if trial else '')
+            or not isinstance(info.get('StudioCLIVersion'), int) or info['StudioCLIVersion'] < 8
+            or not isinstance(version, str) or not re.fullmatch(r'\d+(?:\.\d+)+', version)
+            or (trial and (info['StudioBetaNumber'] != '8' or version != '0.1.26'))):
+        raise ValueError('应用身份、版本或入口异常，停止调用')
+    return exe, 'beta8' if trial else 'release', version
+
+
+def invoke(cmd, pending_project=None):
+    # Only an unbound new product's exact article miss is safe to poll.
+    delays = (10, 20, 40, 60, 90, 120) if pending_project else ()
+    if pending_project:
+        if cmd[1:5] != ['--cli', 'product', 'inspect', '--project'] or len(cmd) != 6 or cmd[5] != str(pending_project):
+            raise ValueError('等待仅适用于未绑定新品的精确查询')
+        root = Path(pending_project)
+        specs = root / 'source-specs-001.txt'
+        original = specs.read_bytes()
+    for attempt in range(len(delays) + 1):
+        if pending_project and (os.path.lexists(root / 'product.json') or specs.read_bytes() != original):
+            raise ValueError('已有绑定或来源发生变化，停止等待')
+        run = subprocess.run(cmd, stdout=subprocess.PIPE, text=True)
+        data = json.loads(run.stdout)
+        if not isinstance(data, dict) or not isinstance(data.get('ok'), bool):
+            raise ValueError('工具回执无效，请保留现场，不自动重试')
+        if pending_project:
+            data['inspectAttempts'] = attempt + 1
+        if not (attempt < len(delays) and run.returncode == 1
+                and data.get('ok') is False and data.get('status') == 'stopped'
+                and data.get('submitted') is False and data.get('completed') == []
+                and data.get('reusedEditor') is False and data.get('id') == ''
+                and data.get('searchBy') == 'article' and data.get('resultCount') == 0
+                and data.get('error') == 'Error: 已下架商品中未找到此货号'):
+            return run, data
+        print(f'新品暂未查到，{delays[attempt]} 秒后仅复查相同货号', file=sys.stderr, flush=True)
+        time.sleep(delays[attempt])
+
+
+def main():
+    if len(sys.argv) < 2:
+        raise ValueError('请从应用 launch 入口调用')
+    exe, channel, version = resolve(sys.argv[1])
+    meta = dict(channel=channel, version=version, executable=str(exe))
+    if sys.argv[2:3] == ['archive']:
+        import archive
+        archive.run(sys.argv[3:])
+        return 0
+    if sys.argv[2:3] == ['collect']:
+        import collect1688
+        collect1688.run(sys.argv[3:])
+        return 0
+    parser = argparse.ArgumentParser(prog='media launch', allow_abbrev=False,
+        description='归档与离线采集参数详见 archive --help、collect --help')
+    parser.add_argument('command', choices=['stock', 'distribute', 'product', 'info'])
+    parser.add_argument('source', nargs='?')
+    parser.add_argument('--wait-new', action='store_true')
+    parser.add_argument('--execute', action='store_true')
+    parser.add_argument('--replace', action='store_true')
+    parser.add_argument('--submit', action='store_true')
+    parser.add_argument('--target', action='append', default=[])
+    parser.add_argument('--id')
+    parser.add_argument('--article')
+    parser.add_argument('--project')
+    parser.add_argument('--sku', action='append', default=[])
+    parser.add_argument('--review-token')
+    args = parser.parse_args(sys.argv[2:])
+    if args.review_token is not None and (args.command, args.source) != ('product', 'return'):
+        parser.error('--review-token 仅用于返回原千帆编辑页')
+    if args.wait_new and not (args.command == 'product' and args.source == 'inspect' and args.project):
+        parser.error('--wait-new 仅限新品 product inspect --project')
+    for flag in ('--id', '--article', '--project', '--replace', '--execute', '--submit', '--wait-new', '--review-token'):
+        if sum(arg.split('=', 1)[0] == flag for arg in sys.argv[2:]) > 1:
+            parser.error('不允许重复指定 ' + flag)
+    if args.article is not None and (args.command != 'product' or args.source != 'inspect'):
+        parser.error('--article 仅限 product inspect 使用')
+    if args.replace and (args.command != 'product' or args.source != 'bind'):
+        parser.error('--replace 仅限 product bind 更新同一千帆 ID 的绑定')
+    if args.command != 'product' and (args.id is not None or args.project is not None or args.sku):
+        parser.error('商品编辑参数只适用于 product')
+    if args.command == 'info':
+        if len(sys.argv) != 3:
+            parser.error('info 不接受额外参数')
+        print(json.dumps(dict(meta, ok=True)))
+        return 0
+    if not args.source or args.source.startswith('--'):
+        parser.error('缺少链接、项目路径或商品操作')
+    cmd = [str(exe), '--cli', args.command, args.source]
+    if args.command == 'product':
+        if args.submit or args.target or args.source not in ('inspect', 'bind', 'fill', 'return'):
+            parser.error('商品仅可 inspect、bind、fill 或 return，不支持提交及内容分发')
+        if args.id is not None:
+            if not re.fullmatch(r'[A-Fa-f0-9]{24}', args.id):
+                parser.error('请使用千帆商品 ID')
+            args.id = args.id.lower()
+            cmd.extend(['--id', args.id])
+        if args.source == 'return':
+            if not args.id or not args.review_token or args.project is not None or args.sku or args.execute:
+                parser.error('return 仅接受 --id 和 --review-token')
+            cmd.extend(['--review-token', args.review_token])
+        elif args.source == 'inspect':
+            if args.execute or args.sku:
+                parser.error('inspect 仅读取商品，不支持 --execute 或 --sku')
+            if sum(value is not None for value in (args.id, args.article, args.project)) > 1:
+                parser.error('inspect 的 --id、--article、--project 只能选择一项')
+            for flag, value in (('--article', args.article), ('--project', args.project)):
+                if value is not None:
+                    if not value.strip() or value.startswith('--') or any(c in value for c in '\r\n\x00'):
+                        parser.error(flag + ' 参数无效')
+                    cmd.extend([flag, value])
+        else:
+            if not args.project or args.project.startswith('--'):
+                parser.error('bind 和 fill 需指定 --project')
+            if args.source == 'bind' and (args.execute or not args.id or not args.sku):
+                parser.error('bind 需指定 --id 和各规格的 --sku，只读网页，不接受 --execute')
+            if bool(args.id) != bool(args.sku):
+                parser.error('fill 默认使用 product.json，手动指定时 --id 和 --sku 须同时提供')
+            cmd.extend(['--project', args.project])
+            names = set()
+            for pair in args.sku:
+                name, _, image = pair.partition('=')
+                if (not name.strip() or name != name.strip() or name.startswith('--') or name in names
+                        or not re.fullmatch(r'main-(?!000)[0-9]{3}\.png', image)):
+                    parser.error('规格必须唯一，格式为 规格名=main-001.png')
+                names.add(name)
+                cmd.extend(['--sku', pair])
+            if args.replace:
+                cmd.append('--replace')
+    elif args.command == 'stock':
+        from collect1688 import collect, offer
+        if not re.fullmatch(r'https://detail\.1688\.com/offer/[1-9][0-9]{0,19}\.html(?:[?#].*)?', args.source):
+            parser.error('请输入完整的 1688 HTTPS 商品详情链接')
+        oid = offer(args.source)
+        if args.target:
+            parser.error('铺货仅支持固定店铺')
+        if args.submit:
+            from archive import archive_lock, find_existing
+            from contextlib import redirect_stdout
+            with archive_lock(ROOT, False), redirect_stdout(sys.stderr):
+                project = find_existing(ROOT, oid)
+            if project:
+                print(json.dumps(dict(meta, ok=True, status='reused', submitted=False,
+                                      offerID=oid, project=str(project)), ensure_ascii=False))
+                return 0
+            cmd.append('--submit')
+    else:
+        if args.submit or not args.target:
+            parser.error('分发需指定 --target，不可加 --submit')
+        if any(t.startswith('xiaohongshu:') for t in args.target):
+            cmd.append('--declare-ai')
+        for target in args.target:
+            cmd.extend(['--target', target])
+    if args.execute:
+        cmd.append('--execute')
+    run, data = invoke(cmd, args.project if args.wait_new else None)
+    data.update(meta)
+    if data.get('ok') and args.command == 'product' and args.source == 'return':
+        if data.get('id') != args.id or data.get('status') != 'returned' or data.get('submitted') is not False:
+            data.update(ok=False, status='stopped', error='未核实原千帆待审页')
+    if data.get('ok') and args.command == 'stock':
+        expected = ('submitted' if args.submit else 'archived') if args.execute else 'checked'
+        if (data.get('status') != expected or data.get('offerID') != oid or data.get('store') != 'STATIQ的店'
+                or data.get('profile') != 'second' or data.get('execute') is not args.execute):
+            data.update(ok=False, status='unknown', retry=False, error='铺货回执异常，请勿重试')
+    if data.get('ok') and args.command == 'distribute':
+        requested = [t for t in args.target if t.startswith('xiaohongshu:')]
+        confirmed = [r.get('target') for r in data.get('results', [])
+                     if r.get('aiDeclarationVerified') is True and r.get('status') == 'READY']
+        if requested and (data.get('aiDeclarationTargets') != requested or (args.execute and confirmed != requested)):
+            data.update(ok=False, status='review', error='小红书 AI 声明未核实，请保留原稿，不自动重填')
+    if data.get('ok') and args.command == 'product' and args.source == 'fill' and args.execute:
+        specs = data.get('product', {}).get('names', [])
+        if (not specs or not data.get('reviewToken') or data.get('enabledSpecs') != specs or data.get('submitted') is not False
+                or data.get('status') != 'review' or data.get('pricesAndStockUnchanged') is not True):
+            data.update(ok=False, status='stopped', error='未确认全部规格已在编辑页开启且商品未提交')
+    if args.command == 'stock' and args.execute and data.get('archive'):
+        source = Path(data['archive'])
+        try:
+            if (data.get('offerID') != oid or source.parent != HOME / 'Downloads'
+                    or not re.fullmatch('1688-' + oid + r'-[A-Fa-f0-9]{8}\.webarchive', source.name)
+                    or source.is_symlink() or not source.is_file()):
+                raise ValueError('本次归档路径或编号异常')
+            from contextlib import redirect_stdout
+            with redirect_stdout(sys.stderr):
+                data['materials'] = str(collect(args.source, tempfile.gettempdir(), source, originals=source.parent))
+        except (OSError, ValueError, RecursionError, plistlib.InvalidFileException) as error:
+            data.update(ok=False, materialError=str(error))
+    elif args.command == 'stock' and args.execute and data.get('ok'):
+        data.update(ok=False, materialError='无归档回执')
+    print(json.dumps(data, ensure_ascii=False))
+    return run.returncode or (0 if data.get('ok') else 1)
+
+
+if __name__ == '__main__':
+    os.umask(0o077)
+    try:
+        sys.exit(main())
+    except (ValueError, OSError, KeyError, ImportError, RecursionError, plistlib.InvalidFileException) as error:
+        print(json.dumps(dict(ok=False, error=str(error), retry=False), ensure_ascii=False))
+        sys.exit(1)

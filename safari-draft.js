@@ -115,6 +115,7 @@ function fillSafari(argv) {
     while (Date.now() < deadline) {
         const result = JSON.parse(evaluate("return JSON.stringify({state:window[key]?.state, message:window[key]?.message, notes:window[key]?.notes, warnings:window[key]?.warnings})"));
         if (result.state === "done") {
+            if (copy.declareAI === true) declareAI();
             const status = fillSchedule(copy.schedule);
             return [status, ...(result.notes || []).map(note => "TOPIC " + note),
                 ...(result.warnings || []).map(note => "TOPIC 已跳过 " + note)].join("\n");
@@ -124,6 +125,19 @@ function fillSafari(argv) {
         delay(0.4);
     }
     throw Error("等待编辑器确认超时，请先在 Safari 核对已填内容。");
+    function declareAI() {
+        operation = "核对小红书「笔记含AI合成内容」";
+        const source = readUTF8(scriptPath.replace(/[^/]+$/, "xhs-declaration.js"));
+        const until = Date.now() + 14000;
+        while (Date.now() < until) {
+            const status = evaluate("const job=window[key];if(job?.state!=='done')return 'lost';" +
+                "return (" + source + ")(job.aiDeclaration ||= {});");
+            if (status === "confirmed") return;
+            if (status !== "pending") break;
+            delay(0.3);
+        }
+        throw Error("未确认「笔记含AI合成内容」，已保留草稿，请勿直接发布。");
+    }
     function fillSchedule(schedule) {
         if (!schedule) return evaluate("return Boolean(window.__studioNativeSchedule);") ? "SCHEDULE_REVIEW" : "READY";
         evaluate("delete window.__studioNativeSchedule; return true;");

@@ -26,7 +26,8 @@ if [[ -n "$trial" ]]; then
   /usr/libexec/PlistBuddy -c "Set :CFBundleName 自媒体运营 Beta $trial" "$plist"
 fi
 shopt -s nullglob
-for file in *.js *.py Assets/*; do cp "$file" "$resources/"; done
+for file in *.js provider_paint.py vectorize.py Assets/*; do cp "$file" "$resources/"; done
+/usr/bin/python3 -B package-automation.py "$resources"
 swiftc -parse-as-library -swift-version 6 -O -target "$(uname -m)-apple-macosx13.0" \
   -module-cache-path "$stage/ModuleCache" Sources/*.swift -o "$app/Contents/MacOS/Tool"
 signing_sha1="${STUDIO_TIME_ZONE_SIGNING_SHA1:-}"

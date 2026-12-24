@@ -1,0 +1,173 @@
+ObjC.import('Foundation')
+function run(argv){
+  const [raw,path]=argv, plan=JSON.parse(raw)
+  let id=plan.id
+  const out={ok:false,submitted:false,id,completed:[]}
+  const check=(ok,msg)=>{if(!ok)throw Error(msg)}
+  const wait=(f,msg,n=50)=>{for(let i=0;i<n;i++){const x=f();if(x)return x;delay(.2)}throw Error(msg)}
+  try{
+    const page=ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(path,$.NSUTF8StringEncoding,null))
+    const safari=Application('Safari')
+    const profile=w=>w.name()==='Second Account — '+w.currentTab().name()
+    const base='https://ark.xiaohongshu.com/app-item/',list=base+'list/unShelf'
+    let edit=base+'good/edit/'+id
+    const windows=()=>safari.windows().map(w=>safari.windows.byId(w.id())).filter(profile)
+    const expiredMessage='千帆页面已过期。请先保留未提交内容，核对 Second Account 和店铺后手动恢复页面。工具不会刷新或提交。'
+    const status=t=>safari.doJavaScript(`(()=>{const body=document.body?.innerText||"";return /页面过期提醒|当前页面已失效|您已在其他页面切换了账号/.test(body)?"expired":body.split("\\n").some(line=>line.trim()==="STATIQ的店")?"ready":"other"})()`,{in:t})
+    const matches=url=>windows().flatMap(w=>w.tabs().filter(t=>(t.url()||'').split('?')[0]===url).map(t=>[w,t]))
+    const live=url=>matches(url).filter(pair=>status(pair[1])==='ready')
+    // Returning may only activate the original document. No lookup or navigation fallback.
+    if(plan.action==='return'){
+      const token=typeof plan.reviewToken==='string'&&plan.reviewToken.split(':')
+      check(token&&token.length===4&&token[0]===id&&/^[a-f0-9]{24}$/.test(id)&&
+        /^\d+$/.test(token[1])&&/^\d+(\.\d+)?$/.test(token[2])&&
+        /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(token[3]),'待审标识无效')
+      const original=matches(edit).filter(([w])=>String(w.id())===token[1])
+      check(original.length===1,'无法唯一定位原待审页，请保留现场')
+      const [owner,editor]=original[0]
+      function review(tab){
+        check(profile(owner)&&(tab.url()||'').split('?')[0]===edit,'待审页面或账号已变化')
+        const arg=JSON.stringify({id,key:token[3],origin:token[2]})
+        const script='(()=>{try{return JSON.stringify({data:'+page+'("review",'+arg+')})}catch(e){return JSON.stringify({error:e.message})}})()'
+        const result=JSON.parse(safari.doJavaScript(script,{in:tab}))
+        if(result.error)throw Error(result.error)
+        check(result.data?.length>0,'待审规格缺失')
+        return result.data
+      }
+      review(editor)
+      if(owner.currentTab().index()!==editor.index())owner.currentTab=editor
+      if(owner.index()!==1)owner.index=1
+      if(!safari.frontmost())safari.activate()
+      wait(()=>owner.index()===1&&safari.frontmost()&&profile(owner)&&owner.currentTab().index()===editor.index(),'未切回待审页',15)
+      const enabledSpecs=review(owner.currentTab())
+      return JSON.stringify(Object.assign(out,{ok:true,status:'returned',reusedEditor:true,enabledSpecs}))
+    }
+    const found=id?live(edit):[]
+    check(found.length<=1,'重复编辑页，请保留一个')
+    // Only a previously verified, same-document editor can skip list navigation.
+    const reuse=found.length===1
+    const home='https://ark.xiaohongshu.com/app-system/home'
+    const sources=reuse?[]:[list,base+'list/shelf',base+'list',base+'list/all',home].flatMap(live)
+    const win=reuse?found[0][0]:sources.length?sources[0][0]:windows()[0]
+    check(win,'请在 Safari 打开 Second Account')
+    const active=win.currentTab()
+    if(!reuse&&(active.url()||'').startsWith(base)&&status(active)==='expired'&&!sources.length)throw Error(expiredMessage)
+    function create(url){
+      win.tabs.push(safari.Tab({url}))
+      win.currentTab=win.tabs[win.tabs.length-1]
+      return win.currentTab()
+    }
+    const key=ObjC.unwrap($.NSUUID.UUID.UUIDString)
+    function call(tab,op,extra){
+      wait(()=>profile(win),'Safari 账号变化，请检查 Second Account',15)
+      const target=['list','query','search','results'].includes(op)?list:edit
+      check((tab.url()||'').split('?')[0]===target,'Safari 页面变化')
+      const arg=JSON.stringify(Object.assign({id,key,article:plan.article},extra||{}))
+      const script='(()=>{try{return JSON.stringify({data:'+page+'('+JSON.stringify(op)+','+arg+')})}catch(e){return JSON.stringify({error:e.message})}})()'
+      const result=JSON.parse(safari.doJavaScript(script,{in:tab}))
+      if(result.error)throw Error(result.error)
+      return result.data
+    }
+    function ready(tab,url,condition){
+      wait(()=>{
+        if(!profile(win)||(tab.url()||'').split('?')[0]!==url)return false
+        if(status(tab)==='expired')throw Error(expiredMessage)
+        return safari.doJavaScript(
+        'document.body && document.body.innerText.includes("STATIQ的店") && ('+condition+')',{in:tab})},'请检查登录、店铺及页面加载',90)
+    }
+    let rows,tab
+    out.reusedEditor=reuse
+    if(reuse){
+      tab=found[0][1]
+      out.searchBy='verifiedEditor'
+    }else{
+      const openEditors=windows().flatMap(w=>w.tabs().filter(t=>(t.url()||'').startsWith(base+'good/edit/')&&status(t)==='ready'))
+      check(!openEditors.length,'请先核对当前已打开的商品编辑页，避免切换导致未提交内容失效。')
+      const lt=sources.length?sources[0][1]:create(list)
+      out.reusedList=!!sources.length
+      win.currentTab=lt
+      if(sources.length&&(lt.url()||'').split('?')[0]!==list){
+        check(status(lt)==='ready',expiredMessage)
+        lt.url=list
+      }
+      ready(lt,list,'document.querySelector("input[placeholder*=商品名称]") && document.querySelector(".d-pagination-total") && !Array.from(document.querySelectorAll(".d-table-loading")).some(x=>x.offsetWidth)')
+      if(!id&&!plan.article)return JSON.stringify({ok:true,status:'list',items:call(lt,'list'),submitted:false})
+      out.searchBy=id?'id':'article'
+      call(lt,'query')
+      delay(.25)
+      call(lt,'search')
+      const result=wait(()=>call(lt,'results'),'搜索结果未稳定，停止匹配',75)
+      out.resultCount=result.total
+      check(result.total===result.items.length,'搜索结果未完整显示，请提供唯一的千帆商品 ID')
+      rows=result.items.filter(x=>id?x.id===id:x.code===plan.article)
+      check(rows.length>0,id?'已下架商品中未找到此 ID，不改用货号':'已下架商品中未找到此货号')
+      check(rows.length===1,'同货号匹配多件商品，请指定千帆商品 ID')
+      id=rows[0].id
+      out.id=id
+      edit=base+'good/edit/'+id
+      check(status(lt)==='ready'&&(lt.url()||'').split('?')[0]===list,expiredMessage)
+      lt.url=edit
+      tab=lt
+    }
+    win.currentTab=tab;win.index=1;safari.activate()
+    ready(tab,edit,'document.querySelectorAll(".goods-variants .variant-value-compact").length>0')
+    delay(.5)
+    const act=(op,x)=>call(tab,op,x)
+    const info=act('start',{reuse,row:rows?rows[0]:null})
+    out.product=info
+    if(!reuse)check(info.code && info.code===rows[0].code && rows[0].title.includes(info.title),'货号或标题与列表不符')
+    if(plan.article)check(plan.article===info.code,'绑定货号与商品不一致')
+    if(!plan.folder)return JSON.stringify(Object.assign(out,{ok:true,status:'inspected'}))
+    const sourceCode=plan.source.match(/(?:^|\n)\s*货号\s*[:：]\s*([^\n\r]+)/)
+    check(sourceCode ? sourceCode[1].trim()===info.code : plan.source.includes(info.title),'档案缺少匹配的货号或商品标题')
+    check(JSON.stringify(info.names.slice().sort())===JSON.stringify(Object.keys(plan.sku).sort()),'规格必须逐一对应')
+    check(plan.main.length<=10,'超过千帆主图上限')
+    out.sku=plan.sku
+    if(!plan.execute)return JSON.stringify(Object.assign(out,{ok:true,status:'checked'}))
+    function change(group,index,file,operation){
+      out.current={group,index,file,operation}
+      const name=file?plan.names[file]:''
+      act('begin',{group,index,file:name,operation})
+      if(operation!=='添加')wait(()=>act('menu'),'图片操作未出现',15)
+      if(file){
+        wait(()=>safari.doJavaScript('!!document.querySelector(".material-space-drawer button")',{in:tab}),'无法打开图片面板')
+        delay(.6)
+        if(act('local')==='reuse'){
+          delay(.4);act('reuse')
+        }else{
+          const bytes=ObjC.unwrap($.NSData.dataWithContentsOfFile(plan.folder+'/'+file).base64EncodedStringWithOptions(0))
+          for(let i=0;i<bytes.length;i+=360000)act('chunk',{bytes:bytes.slice(i,i+360000)})
+          act('upload')
+          wait(()=>act('accept'),'未收到上传成功回执',180)
+        }
+      }
+      wait(()=>act('done'),'图片未更新，检查选择器或上传状态',45)
+      out.completed.push(out.current); delete out.current
+      console.log(group+' '+(index+1)+' '+operation+' '+(file||''))
+      delay(.45)
+    }
+    for(const group of ['main','detail']){
+      const files=plan[group]
+      for(let i=0;i<files.length;i++)change(group,i,files[i],i<info[group]?'替换':'添加')
+      for(let i=info[group]-1;i>=files.length;i--)change(group,i,null,'删除')
+    }
+    for(const name of info.names)change(name,0,plan.sku[name],'替换')
+    act('clear');delay(.6)
+    out.enabledSpecs=[]
+    for(const [index,name] of info.names.entries()){
+      out.current={group:'规格开关',index,name,operation:'上架'}
+      const result=act('shelfOn',{index,name})
+      if(result==='requested'){
+        wait(()=>act('shelfRead',{index,name}),name+' 规格未切换至上架',25)
+        out.completed.push(out.current)
+      }else check(result==='enabled','规格回执不明确')
+      out.enabledSpecs.push(name)
+      delete out.current
+    }
+    delay(.5);act('verify')
+    const origin=act('seal')
+    out.reviewToken=[id,win.id(),origin,key].join(':')
+    Object.assign(out,{ok:true,status:'review',main:plan.main.length,detail:plan.detail.length,description:'',pricesAndStockUnchanged:true})
+  }catch(e){out.error=String(e);out.status=/过期|已失效/.test(out.error)?'expired':'stopped'}
+  return JSON.stringify(out)
+}

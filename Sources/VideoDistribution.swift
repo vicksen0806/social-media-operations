@@ -259,6 +259,7 @@ struct VideoDraft: Encodable, Sendable {
     let covers: [Cover]
     let topics: [String]?
     var schedule: DistributionSchedule? = nil
+    var declareAI: Bool? = nil
     var youtubeMadeForKids: Bool? = nil
     enum YouTubePass: String, Encodable { case prepare, finish }
     var youtubePass: YouTubePass? = nil
@@ -270,7 +271,7 @@ struct VideoDraft: Encodable, Sendable {
         let bytes: Data
     }
 
-    static func prepare(video: URL, markdown: URL, covers: [VideoCoverRatio: URL], platform: VideoDraftPlatform, topics: [String]? = nil) throws -> (Self, String) {
+    static func prepare(video: URL, markdown: URL, covers: [VideoCoverRatio: URL], platform: VideoDraftPlatform, topics: [String]? = nil, declareAI: Bool = false) throws -> (Self, String) {
         let missing = VideoMaterials(media: .video(video), markdown: markdown).missingSourceIssues() +
             [platform.missingCoverIssue(in: covers)].compactMap { $0 }
         if !missing.isEmpty { throw DistributionError.message(missing.joined(separator: "\n")) }
@@ -319,7 +320,7 @@ struct VideoDraft: Encodable, Sendable {
         var draft = Self(platform: platform.rawValue, videoPath: video.path, fileName: video.lastPathComponent,
                          size: size, mimeType: type?.preferredMIMEType ?? "application/octet-stream",
                          title: post.title, body: body, covers: images,
-                         topics: editorTopics)
+                         topics: editorTopics, declareAI: platform == .xiaohongshu ? declareAI : nil)
         if platform == .youtube {
             draft.youtubeMadeForKids = false
             let lines = copy.components(separatedBy: .newlines)

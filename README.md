@@ -31,3 +31,66 @@
 在 Safari 的 Second Account 中登录 1688，允许来自 Apple 事件的 JavaScript。在「铺货」粘贴 HTTPS 商品详情链接。操作期间保持当前 Safari 窗口和标签页。仅保存归档会把 Web Archive 写入下载目录。工具逐屏滚至正文「同款推荐」，缺少该标题时停在详情末尾，核对详情图并排除推荐卡片。
 
 「保存并铺货」在归档校验后自动提交至预设的小红书「STATIQ的店」。目标不明、多店同时勾选或页面变化会停止。上架状态由店铺设置决定。若未收到明确成功提示，先核对店铺记录再决定是否重试。
+
+## 命令行
+
+应用内入口为 `Contents/MacOS/Tool --cli --help`。正式版 可用同目录的 `./media` 代替 `Tool --cli`。
+
+```sh
+./media stock "$URL" --submit
+./media distribute "$PROJECT" --target xiaohongshu:second --target douyin:first
+```
+
+以上命令只预检。添加 `--execute` 后实际操作 Safari，stock 默认仅保存，带 `--submit` 才保存并提交单店铺货。分发按顺序填稿，所有目标预检通过才开始，不定时，不发布。不要同时操作图形界面。标准输出为单个 JSON，进度写入标准错误。退出码 0 表示当前命令成功，1 表示错误，3 需人工核查。保留 archive、results 和 currentTarget，遇到中断或不确定状态请核实店铺或草稿，禁止自动重试。
+
+运行 `python3 Tests/cli.py ./media` 验证离线契约。
+
+### 千帆商品编辑
+
+在 Safari Second Account 登录店铺。已知 ID 时通过千帆搜索框按 ID 精确查询，未绑定时使用唯一货号。无参数 inspect 仅浏览当前列表。需有可交叉核对的货号和商品标题。项目目录内 source-specs-001.txt 应包含原始货号或标题，图片为连续编号的 PNG，单张不超过 3 MB，规格名与页面一致。
+
+```sh
+./media product inspect
+./media product inspect --id "$ID"
+./media product inspect --article "$CODE"
+./media product inspect --project "$PROJECT"
+./media product fill --id "$ID" --project "$PROJECT" --sku '红色=main-001.png' --sku '黑色=main-002.png'
+```
+
+仅最后一条加 --execute 后才操作图片和描述。成功返回 status=review、submitted=false，停在原编辑页面。不提供提交商品命令。发生错误时查看 current 和 completed，先核对编辑页，避免重复上传。不要刷新待审页面。图片会进入千帆图片空间。多规格维度、空规格图、追加图片等需另行实测。
+
+### 图形界面
+
+进入「铺货」下方的「千帆商品编辑」，输入千帆商品 ID 或货号搜索，也可以直接选择归档文件夹。查看编号缩略图，逐个指定规格图，点击「预检」。检查张数和货号后点击「替换图片并清空描述」，在确认框中选择「开始替换」。仅需核对时停在预检。完成后在 Safari 人工审核，工具不会提交商品。
+
+### 商品绑定
+
+已绑定商品直接选择文件夹，自动按 product.json 核对商品、主图、详情图和规格图，停在预检。首次绑定先选择商品和文件夹，逐项确认规格图后点「保存绑定」。成图发生变化后，请重新读取规格、核对选图，再点「更新绑定」。仅允许同一商品更新。首次需有 source-specs-001.txt 中的标准 1688 链接和货号。绑定只写本地，不能证明首次选择的图片颜色正确。
+
+```sh
+./media product bind --project "$PROJECT" --id "$ID" --sku '红色=main-001.png' --sku '黑色=main-002.png'
+./media product fill --project "$PROJECT"
+python3 -B Tests/product-binding.py ./media
+```
+
+仅明确重新核对同一商品后使用 bind --replace。fill 默认预检，显式 --execute 才编辑页面，不提交。搜索结果不完整、重号或账号过期时停止。过期页面不自动刷新，请先保留未提交内容。
+
+### 千帆单标签复用
+
+列表搜索和进入目标编辑页共用同一标签。已按 ID 或货号核对的商品，再次按同一 ID 调用时优先使用原编辑页，校验店铺、页面 ID、各规格上架开关状态、标题、价格库存和预检快照。回执 reusedEditor 为 true 表示复用。过期的后台列表不影响已核验且有效的编辑页。当前页失效、已有其他待审核商品或原页已修改时停下。不要重复执行换图。
+
+## 规格开关与小红书声明
+
+千帆 product fill 预检只读。执行换图并清空描述后，逐个匹配「价格及库存」规格行，仅开启仍为「下架」的开关。完成时 enabledSpecs 对应全部规格，价格、库存与其他表单数据按快照核对。遇到缺行、状态不明确或回读不一致则中止，不自动重跑。不提交商品，不点击列表上架。
+
+「内容分发 → 通用设置」可勾选「笔记含AI合成内容（仅小红书）」。普通手动任务默认关闭，切换项目或清空时重置。勾选后图文、视频都在小红书内容设置中选择声明并回读，不能确认时保留草稿。CLI 8 的 distribute 支持 --declare-ai，需要至少一个小红书目标，其他平台忽略该声明。STATIQ 技能对小红书自动附加该选项，预检看 aiDeclarationTargets，执行后看 results 的 aiDeclarationVerified。声明与原创开关、文案及发布操作分开。
+
+## AI 上新脚本
+
+「脚本」只读展示应用能力。AI 通过应用内的 `Tool --cli launch` 调用，使用当前应用的版本和资源。构建机的 /usr/bin/python3 需要 beautifulsoup4、soupsieve、typing_extensions，构建时一起复制模块与许可。运行脚本需要可用的 /usr/bin/python3（3.9 或更高），不依赖外部技能目录。
+
+- info 检查入口和版本。archive 管理查重、编号、来源文件、归档与校验。collect 仅读本地网页归档。两个命令沿用文本回执，其余使用 JSON。
+- stock 提交前按商品编号查重，已归档返回 reused。收到归档后提取图片与参数。回执不明确时保留现场，不重复提交。
+- product inspect --project DIR --wait-new 仅在新品货号无匹配时限次复查。bind 绑定商品与规格，fill 核对后换图并开启规格，仅在成功后返回 reviewToken。
+- distribute 对小红书目标自动要求 AI 声明核验。product return --id ID --review-token TOKEN 只激活原待审标签。刷新、切换账号、已提交或快照不符时停止，不重新打开。
+- 测试使用 `node --test Tests/*.cjs` 与 `python3 -B -m unittest discover -s Automation`。对实际安装包再运行 Tests/cli.py、Tests/product-binding.py 及只读预检。

@@ -1,0 +1,3 @@
+#!/bin/bash
+set -eu
+exec "$HOME/Applications/StudioTools/Social Media Operations.app/Contents/MacOS/Tool" --cli "$@"

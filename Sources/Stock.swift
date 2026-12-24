@@ -45,6 +45,40 @@ enum Stock {
             return result
         }.value
     }
+
+    static func key(_ id: String) -> String { "stock.STATIQ." + id }
+
+    @MainActor static func run(_ link: String, id: String, only: Bool, progress: (String) -> Void,
+                               saved: (URL, Int) -> Void, markAttempt: () throws -> Void) async throws -> String {
+        let token = UUID().uuidString
+        progress("正在打开 1688 商品页…")
+        var state = try await Stock.call("prepare",id,token,link)
+        if state == "missing" {
+            try await SafariProfileWindow.open(.second)
+            state = try await Stock.call("opened",id,token,link)
+        }
+        guard state == "ready" else { throw DistributionError.message(state) }
+        progress("正在逐屏滚动至「同款推荐」前，等待详情图加载…")
+        let list = try await Stock.call("scroll",id,token,link)
+        guard let urls = try? JSONDecoder().decode([String].self,from:Data(list.utf8)), !urls.isEmpty else {
+            throw DistributionError.message(String(list.prefix(160)))
+        }
+        progress("正在归档并核对 \(urls.count) 张详情图…")
+        let snapshot = try await Stock.call("snapshot",id,token,link)
+        guard snapshot.hasPrefix("<!DOCTYPE html>") else { throw DistributionError.message(String(snapshot.prefix(180))) }
+        let file = try await StockSnapshot.save(snapshot,link,id,token,urls)
+        saved(file, urls.count)
+        if only {
+            return "archived"
+        }
+        progress("正在核对小红书店铺…")
+        let selected = try await Stock.call("select",id,token,link)
+        guard selected == "selected" else { throw DistributionError.message(selected) }
+        progress("正在提交单店铺货…")
+        try markAttempt()
+        UserDefaults.standard.set(true,forKey:key(id))
+        return try await Stock.call("submit",id,token,link)
+    }
 }
 
 struct StockView: View {
@@ -54,7 +88,7 @@ struct StockView: View {
     @State private var archive: URL?
     @State private var repeatPrompt = false
     private var id: String? { Stock.offer(address) }
-    private func key(_ id: String) -> String { "stock.STATIQ." + id }
+
 
     var body: some View {
         ScrollView {
@@ -77,7 +111,7 @@ struct StockView: View {
                             Spacer()
                             Button("仅保存归档") { start(only:true) }.disabled(working || id == nil)
                             Button("保存并铺货") {
-                                if let id, UserDefaults.standard.bool(forKey:key(id)) { repeatPrompt = true }
+                                if let id, UserDefaults.standard.bool(forKey:Stock.key(id)) { repeatPrompt = true }
                                 else { start() }
                             }.buttonStyle(.borderedProminent).disabled(working || id == nil)
                         }
@@ -94,6 +128,7 @@ struct StockView: View {
                 }
                 Text("请先在 Safari 登录 1688，允许来自 Apple 事件的 JavaScript。保存期间请勿切换窗口。商品是否上架取决于店铺的铺货设置。")
                     .foregroundStyle(.secondary).font(.callout)
+                ProductEditorView(working: $working)
             }.padding(.vertical,10).frame(maxWidth:.infinity,alignment:.leading)
         }.alert("此商品已尝试提交，仍要再次铺货？",isPresented:$repeatPrompt) {
             Button("取消",role:.cancel) {}
@@ -110,34 +145,12 @@ struct StockView: View {
             defer { working = false }
             var attempted = false
             do {
-                let token = UUID().uuidString
-                message = "正在打开 1688 商品页…"
-                var state = try await Stock.call("prepare",id,token,link)
-                if state == "missing" {
-                    try await SafariProfileWindow.open(.second)
-                    state = try await Stock.call("opened",id,token,link)
-                }
-                guard state == "ready" else { throw DistributionError.message(state) }
-                message = "正在逐屏滚动至「同款推荐」前，等待详情图加载…"
-                let list = try await Stock.call("scroll",id,token,link)
-                guard let urls = try? JSONDecoder().decode([String].self,from:Data(list.utf8)), !urls.isEmpty else {
-                    throw DistributionError.message(String(list.prefix(160)))
-                }
-                message = "正在归档并核对 \(urls.count) 张详情图…"
-                let snapshot = try await Stock.call("snapshot",id,token,link)
-                guard snapshot.hasPrefix("<!DOCTYPE html>") else { throw DistributionError.message(String(snapshot.prefix(180))) }
-                archive = try await StockSnapshot.save(snapshot,link,id,token,urls)
-                if only {
-                    message = "已保存归档，已核对 \(urls.count) 张详情图。未提交铺货。"
-                    return
-                }
-                message = "正在核对小红书店铺…"
-                let selected = try await Stock.call("select",id,token,link)
-                guard selected == "selected" else { throw DistributionError.message(selected) }
-                message = "正在提交单店铺货…"
-                attempted = true
-                UserDefaults.standard.set(true,forKey:key(id))
-                let result = try await Stock.call("submit",id,token,link)
+                let result = try await Stock.run(link, id: id, only: only, progress: { message = $0 },
+                    saved: { file, count in
+                        archive = file
+                        if only { message = "已保存归档，已核对 \(count) 张详情图。未提交铺货。" }
+                    }, markAttempt: { attempted = true })
+                if only { return }
                 message = result == "success" ? "1688 已确认铺货成功。" : result + "。请在 1688 核对结果，勿重复提交。"
             } catch {
                 message = error.localizedDescription + (attempted ? " 请先核对店铺，勿重复提交。" : " 未提交铺货。")

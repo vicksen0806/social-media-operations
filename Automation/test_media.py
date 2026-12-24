@@ -1,0 +1,116 @@
+"""Exercise skill defaults with no Safari or product access."""
+import io
+import json
+import unittest
+from contextlib import redirect_stdout
+from unittest.mock import patch
+from types import SimpleNamespace
+
+import media
+
+
+class Defaults(unittest.TestCase):
+    def cli(self, args, reply):
+        out = io.StringIO()
+        with patch.object(media, 'resolve', return_value=('tool','beta8','test')), \
+             patch.object(media, 'invoke', return_value=(SimpleNamespace(returncode=0),reply)) as invoke, \
+             patch.object(media.sys, 'argv', ['media.py','/Tool',*args]), redirect_stdout(out):
+            status = media.main()
+        return invoke.call_args.args[0], status, json.loads(out.getvalue())
+
+    def test_declaration(self):
+        target = 'xiaohongshu:second'
+        args = ['distribute','demo','--target','douyin:first','--target',target]
+        preview = dict(ok=True,aiDeclarationTargets=[target])
+        cmd, code, _ = self.cli(args,preview.copy())
+        self.assertEqual((cmd.count('--declare-ai'),code),(1,0))
+        for verified in (True,False):
+            reply = dict(preview,results=[dict(target=target,status='READY',aiDeclarationVerified=verified)])
+            _,code,data = self.cli(args+['--execute'],reply)
+            self.assertEqual(data['ok'],verified)
+            self.assertEqual(code,0 if verified else 1)
+
+    def test_other_target(self):
+        cmd, code, _ = self.cli(['distribute','demo','--target','douyin:first'],dict(ok=True))
+        self.assertNotIn('--declare-ai',cmd)
+        self.assertEqual(code,0)
+
+    def test_enabled_specs(self):
+        for enabled in (['blue'],['blue','red']):
+            reply = dict(ok=True,product=dict(names=['blue','red']),submitted=False,enabledSpecs=enabled,
+                         pricesAndStockUnchanged=True,status='review',reviewToken='token')
+            _,code,_ = self.cli(['product','fill','--project','demo','--execute'],reply)
+            self.assertEqual(code,0 if len(enabled)==2 else 1)
+
+    def test_return_is_bound_to_one_id(self):
+        oid = 'a'*24
+        args = ['product','return','--id',oid,'--review-token','original']
+        for actual in (oid, 'b'*24):
+            cmd,code,_ = self.cli(args,dict(ok=True,status='returned',submitted=False,id=actual))
+            self.assertEqual(cmd[2:],args)
+            self.assertEqual(code,0 if actual==oid else 1)
+
+    def test_no_review_token_prevents_continuation(self):
+        reply = dict(ok=True,product=dict(names=['blue']),submitted=False,enabledSpecs=['blue'],
+                     pricesAndStockUnchanged=True,status='review')
+        _,code,_ = self.cli(['product','fill','--project','demo','--execute'],reply)
+        self.assertEqual(code,1)
+
+
+class Launch(unittest.TestCase):
+    def setUp(self):
+        tmp = media.tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = media.Path(tmp.name)
+        self.app = self.root / 'Studio Test.app'
+        self.exe = self.app / 'Contents/MacOS/Tool'
+        self.exe.parent.mkdir(parents=True)
+        self.exe.touch(mode=0o700)
+        self.plist = self.app / 'Contents/Info.plist'
+        self.info = dict(CFBundleIdentifier='local.studio.private.media.beta.8',
+                         CFBundleExecutable='Tool', StudioPrivateTool='media', StudioCLIVersion=8,
+                         StudioBetaNumber='8', CFBundleShortVersionString='0.1.26')
+        self.plist.write_bytes(media.plistlib.dumps(self.info))
+
+    def test_version_gate(self):
+        self.assertEqual(media.resolve(self.exe), (self.exe, 'beta8', '0.1.26'))
+        for key,value in [('StudioBetaNumber','7'),('StudioCLIVersion',7),
+                          ('CFBundleShortVersionString','0.1.25'),('CFBundleIdentifier','wrong')]:
+            self.plist.write_bytes(media.plistlib.dumps(dict(self.info, **{key:value})))
+            with self.assertRaises(ValueError):
+                media.resolve(self.exe)
+
+    def test_duplicate_offer_never_invokes_safari(self):
+        folder = self.root/'2612-BAG-001'
+        folder.mkdir()
+        url = 'https://detail.1688.com/offer/12345.html'
+        (folder/'source-specs-001.txt').write_text(url)
+        out=io.StringIO()
+        with patch.object(media,'ROOT',self.root), patch.object(media,'invoke') as invoke, \
+             patch.object(media.sys,'argv',['media.py',str(self.exe),'stock',url+'?skuId=3','--submit','--execute']), \
+             redirect_stdout(out):
+            self.assertEqual(media.main(),0)
+        invoke.assert_not_called()
+        result = json.loads(out.getvalue())
+        self.assertEqual((result['status'],result['project'],result['submitted']),('reused',str(folder),False))
+
+    def test_only_exact_miss_waits(self):
+        (self.root/'source-specs-001.txt').write_text('货号：abc')
+        cmd=[str(self.exe),'--cli','product','inspect','--project',str(self.root)]
+        miss=dict(ok=False,status='stopped',submitted=False,completed=[],reusedEditor=False,
+                  id='',searchBy='article',resultCount=0,error='Error: 已下架商品中未找到此货号')
+        def reply(data):
+            return SimpleNamespace(returncode=1,stdout=json.dumps(data))
+        with patch.object(media.subprocess,'run',side_effect=[reply(miss),reply(dict(miss,status='expired'))]) as run, \
+             patch.object(media.time,'sleep') as sleep:
+            _,out=media.invoke(cmd,self.root)
+            sleep.assert_called_once_with(10)
+            self.assertEqual((run.call_count,out['inspectAttempts'],out['status']),(2,2,'expired'))
+        with patch.object(media.subprocess,'run',return_value=reply(miss)) as run, patch.object(media.time,'sleep') as sleep:
+            _,out=media.invoke(cmd,self.root)
+            self.assertEqual((run.call_count,out['inspectAttempts']),(7,7))
+            self.assertEqual([c.args[0] for c in sleep.call_args_list],[10,20,40,60,90,120])
+        (self.root/'product.json').touch()
+        with patch.object(media.subprocess,'run') as run, self.assertRaises(ValueError):
+            media.invoke(cmd,self.root)
+        run.assert_not_called()

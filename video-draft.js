@@ -77,6 +77,8 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
     const script = readText(editorPath);
     const matchingSource = readText(editorPath.replace(/video-fill\.js$/, "topic-matching.js"));
     const captionSource = readText(editorPath.replace(/video-fill\.js$/, "caption-topics.js"));
+    const needAI = draft.platform === "xiaohongshu" && draft.declareAI === true;
+    const declarationSource = needAI ? readText(editorPath.replace(/video-fill\.js$/, "xhs-declaration.js")) : "null";
     const scheduleSource = draft.schedule ? readText(editorPath.replace(/video-fill\.js$/, "native-schedule.js")) : "null";
     const overseas = ["tiktok", "instagram", "youtube", "facebook"].includes(draft.platform);
     // A sibling may be searching a long hashtag. Queue time is separate from the upload/cover timeout.
@@ -142,7 +144,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
         "manual-post-ready", "saved-cover-receipt", "reel-review-status", "copy-diagnostics", "topic-notes", "caption-topic-skips",
         "submission", "schedule-status", "schedule-diagnostics", "facebook-upload-started",
         "domestic-upload-started", "instagram-upload-started", "instagram-handoff-ready", "facebook-handoff-ready", "bilibili-tags-receipt"]);
-    const trackedEdits = new Set(["verify", "youtube-prepare", "advance-composer", "instagram-retry-intake",
+    const trackedEdits = new Set(["declare-ai", "verify", "youtube-prepare", "advance-composer", "instagram-retry-intake",
         "upload", "cover-upload", "cover-check", "cover-finish", "caption-topics", "topics", "bilibili-tags"]);
     const runId = token + "." + Date.now() + "." + Math.random();
     let invocation = 0, foregroundHeld = false;
@@ -159,6 +161,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
             "} catch(e) { return 'ERROR ' + e.message; }})()" :
             "(()=>{ try { const {draft,token,marker,stateKey,base}=" + config +
             ",mode=" + JSON.stringify(mode) + ",chunk=" + JSON.stringify(chunk) +
+            ";const xhsDeclaration=(" + (mode === "declare-ai" ? declarationSource : "null") + ")" +
             ";const overseasControls=(" + overseasSource + ");const nativeSchedule=(" +
             (mode === "schedule" || mode === "schedule-available" ? scheduleSource : "null") +
             ");" + matchingSource + "\n" + captionSource + "\nreturn (" + script + "\n); } catch (e) { return 'ERROR ' + e.message; } })()";
@@ -502,7 +505,8 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
             if (ready(status)) break;
             delay(0.12);
         }
-        if (status === "ready") return "READY";
+        if (status === "ready" && !needAI) return "READY";
+        if (status === "ready") status = "submitted";
         if (status !== "transfer" && status !== "submitted") {
             if (tiktokIntake) throw Error("等待 TikTok 视频上传控件超时，尚未传送视频。请在 Safari 核对当前投稿页。");
             throw Error("找不到视频上传控件，请检查 " + profile + " 的登录状态和投稿页。");
@@ -816,6 +820,12 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                     } catch (error) {
                         checkStop();
                         topicWarning = error.message;
+                    }
+                    if (needAI) {
+                        showStage("核对小红书「笔记含AI合成内容」");
+                        const confirmed = waitFor(() => poll("declare-ai") === "confirmed", 14000, 0.3);
+                        checkStop();
+                        if (!confirmed) throw Error("未确认「笔记含AI合成内容」，已保留草稿，请勿直接发布。");
                     }
                     return {needsCoverReview, topicWarning, pageWarning: poll("copy-diagnostics")};
                 });

@@ -97,6 +97,12 @@
         const flow = window[stateKey]?.captionTopicFlow;
         return JSON.stringify(flow?.complete ? flow.missing : []);
     }
+    if (mode === "declare-ai") {
+        const job = window[stateKey];
+        if (!xiaohongshu || draft.declareAI !== true || job?.token !== token ||
+            !["submitted", "ready"].includes(saved) || typeof xhsDeclaration !== "function") return "wait";
+        return xhsDeclaration(job.aiDeclaration ||= {});
+    }
     if (mode === "schedule-status") return window.__studioNativeSchedule ? "SCHEDULE_REVIEW" : "READY";
     if (mode === "schedule-diagnostics") return window.__studioNativeSchedule?.status || "";
     if (mode === "schedule-reset" && ["submitted", "ready"].includes(saved)) {

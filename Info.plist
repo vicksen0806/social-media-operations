@@ -13,9 +13,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.1.23</string>
+	<string>0.1.24</string>
 	<key>CFBundleVersion</key>
-	<string>24</string>
+	<string>25</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>13.0</string>
 	<key>NSAppleEventsUsageDescription</key>
@@ -28,6 +28,8 @@
 	<true/>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Studio把发布图片加入照片的素材库相簿，并核对重复图片。</string>
+	<key>StudioCLIVersion</key>
+	<integer>8</integer>
 	<key>StudioPrivateTool</key>
 	<string>media</string>
 </dict>

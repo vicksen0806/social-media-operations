@@ -178,6 +178,7 @@ struct DistributionJob: Sendable {
 
     let folder: URL
     let inputs: Inputs
+    var declareAI = false
     var original: URL { file(inputs.original) }
     var artwork: URL { imageURL(.artwork) }
     var svg: URL { file("artwork.svg") }

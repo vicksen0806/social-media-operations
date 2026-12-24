@@ -8,7 +8,7 @@ struct DistributionView: View {
         let account: SafariTarget
     }
 
-    private enum Draft: Sendable {
+    enum Draft: Sendable {
         case video(VideoDraft, String)
         case photos(DistributionJob, DraftPlatform)
 
@@ -34,6 +34,7 @@ struct DistributionView: View {
     @AppStorage("distribution.instagram.profile") private var instagramAccount = SafariTarget.none
     @AppStorage("distribution.youtube.profile") private var youTubeAccount = SafariTarget.none
     @AppStorage("distribution.facebook.profile") private var facebookAccount = SafariTarget.none
+    @State private var declareAI = false
     @State private var scheduleEnabled = true
     @State private var schedulePreset = DistributionSchedulePreset.domestic
     @State private var scheduledDate = Date.now.addingTimeInterval(3600)
@@ -142,7 +143,7 @@ struct DistributionView: View {
     }
 
     private var canClearInputs: Bool {
-        !scheduleEnabled || schedulePreset != .domestic || hasDistributionInput ||
+        declareAI || !scheduleEnabled || schedulePreset != .domestic || hasDistributionInput ||
             !destinations.isEmpty || topicInputs.values.contains { !$0.isEmpty } ||
             !messages.isEmpty || !choosingError.isEmpty || stopped
     }
@@ -228,6 +229,10 @@ struct DistributionView: View {
                     }
                     scheduleControls
                     }
+                    Toggle("笔记含AI合成内容（仅小红书）", isOn: $declareAI)
+                        .toggleStyle(.checkbox)
+                        .help("填稿时在小红书「添加内容类型声明」中选择并核对该声明")
+                        .onChange(of: declareAI) { _ in resetResults() }
                     if !choosingError.isEmpty {
                         Text(choosingError).font(.caption).foregroundStyle(.red).textSelection(.enabled)
                     }
@@ -565,7 +570,7 @@ struct DistributionView: View {
         do {
             let selected = try VideoMaterials.loadProject(folder)
             let text = try selected.markdown.map(readCopy) ?? ""
-            if selected.project != materials.project { topicInputs.removeAll() }
+            if selected.project != materials.project { topicInputs.removeAll(); declareAI = false }
             materials = selected
             if selected.markdown?.pathExtension.lowercased() == "txt" {
                 topicInputs.removeAll()
@@ -647,6 +652,7 @@ struct DistributionView: View {
     private func clearInputs() {
         focusedTopic = nil
         preview = nil
+        declareAI = false
         scheduleEnabled = true
         schedulePreset = .domestic
         scheduledDate = .now.addingTimeInterval(3600)
@@ -691,6 +697,7 @@ struct DistributionView: View {
         let markdown = materials.markdown
         let covers = materials.covers
         let topicInputs = topicInputs
+        let requestAI = declareAI
         let previewText = shop ? copy : nil
         let preset = !shop && useSchedule && scheduleEnabled ? schedulePreset : nil
         let customDate = scheduledDate
@@ -755,13 +762,14 @@ struct DistributionView: View {
                             let routed = try PublicationTopics.routed(topicInputs, to: platform)
                             draft = try await Task.detached(priority: .userInitiated) {
                                 if let video = media.video, let markdown {
-                                    let (prepared, token) = try VideoDraft.prepare(video: video, markdown: markdown, covers: covers, platform: platform, topics: routed)
+                                    let (prepared, token) = try VideoDraft.prepare(video: video, markdown: markdown, covers: covers, platform: platform, topics: routed, declareAI: requestAI)
                                     var videoDraft = prepared
                                     if platform == .youtube && batch != nil { videoDraft.youtubePass = .prepare }
                                     return Draft.video(videoDraft, token)
                                 }
                                 if let markdown, let channel = DraftPlatform(rawValue: platform.rawValue) {
-                                    let job = try PublicationPacket.prepare(images: media.images, markdown: markdown, platform: channel, topics: routed, previewText: previewText)
+                                    var job = try PublicationPacket.prepare(images: media.images, markdown: markdown, platform: channel, topics: routed, previewText: previewText)
+                                    job.declareAI = requestAI && channel == .xiaohongshu
                                     return Draft.photos(job, channel)
                                 }
                                 throw DistributionError.message("请检查视频与配文。")

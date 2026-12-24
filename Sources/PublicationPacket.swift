@@ -398,7 +398,7 @@ struct PublicationPacket {
         return post
     }
 
-    static func prepare(images: [URL], markdown: URL, platform: DraftPlatform, topics: [String]? = nil, previewText: String? = nil) throws -> DistributionJob {
+    static func prepare(images: [URL], markdown: URL, platform: DraftPlatform, topics: [String]? = nil, previewText: String? = nil, scratch: URL? = nil) throws -> DistributionJob {
         if platform == .x && images.count > 4 { throw DistributionError.message("X 单篇最多 4 张配图") }
         let text = try String(contentsOf: markdown, encoding: .utf8)
         if markdown.pathExtension.lowercased() == "txt" {
@@ -407,22 +407,22 @@ struct PublicationPacket {
             }
             let note = try ShopNote(text)
             return try prepare(images: images, text: note.post.title + "\n\n" + note.post.body,
-                               posts: [platform.rawValue: note.post], markdown: markdown, scope: platform)
+                               posts: [platform.rawValue: note.post], markdown: markdown, scope: platform, scratch: scratch)
         }
         let post = try imagePost(text, platform: platform)
         // Reuse an older packet only when it can produce the same valid draft for this channel.
         if topics == nil, let shared = try? parse(text), shared[platform.rawValue] != nil,
            shared.count == 1 || !images.isEmpty {
-            return try prepare(images: images, text: text, posts: shared, markdown: markdown)
+            return try prepare(images: images, text: text, posts: shared, markdown: markdown, scratch: scratch)
         }
         let body = topics.map { PublicationTopics.body(post.body, replacingTailWith: $0) } ?? post.body
         let posts = [platform.rawValue: Post(title: post.title, body: body)]
         let adjusted = "## " + platform.name + "\n\n### 标题\n" + post.title + "\n\n### 正文\n" + body
-        return try prepare(images: images, text: adjusted, posts: posts, markdown: markdown, scope: platform)
+        return try prepare(images: images, text: adjusted, posts: posts, markdown: markdown, scope: platform, scratch: scratch)
     }
 
     private static func prepare(images: [URL], text: String, posts: [String: Post], markdown: URL,
-                                project: URL? = nil, scope: DraftPlatform? = nil) throws -> DistributionJob {
+                                project: URL? = nil, scope: DraftPlatform? = nil, scratch: URL? = nil) throws -> DistributionJob {
         let fm = FileManager.default
         let soleX = posts.count == 1 && posts[DraftPlatform.x.rawValue] != nil
         guard !images.isEmpty || soleX else { throw DistributionError.message("缺少配图。") }
@@ -435,10 +435,10 @@ struct PublicationPacket {
         let withinProject = parent.deletingLastPathComponent().standardizedFileURL.path.caseInsensitiveCompare(root.standardizedFileURL.path) == .orderedSame &&
             (ProjectAssets.isProject(parent) || fm.fileExists(atPath:parent.appendingPathComponent("run.json").path) || parent.lastPathComponent == "golden-retriever-relief")
         let linked = withinProject || project != nil
-        let directory = markdown.pathExtension.lowercased() == "txt"
+        let directory = scratch ?? (markdown.pathExtension.lowercased() == "txt"
             ? fm.temporaryDirectory
                 .appendingPathComponent(Bundle.main.bundleIdentifier ?? "Studio").appendingPathComponent("ShopDrafts")
-            : linked ? ProjectAssets.articles(parent) : ProjectAssets.records.appendingPathComponent("standalone")
+            : linked ? ProjectAssets.articles(parent) : ProjectAssets.records.appendingPathComponent("standalone"))
         try fm.createDirectory(at:directory,withIntermediateDirectories:true)
         var fingerprint = SHA256()
         if let scope { fingerprint.update(data: Data(("channel:" + scope.rawValue).utf8)) }
@@ -476,7 +476,7 @@ struct PublicationPacket {
         let id=Array(fingerprint.finalize().prefix(16)).withUnsafeBufferPointer { NSUUID(uuidBytes:$0.baseAddress!).uuidString.lowercased() }
         let dest=directory.appendingPathComponent(linked ? id : "post-"+id)
         let oldID = "post-" + id
-        if ProjectAssets.legacyIndex.owners[oldID] == parent.lastPathComponent,
+        if scratch == nil, ProjectAssets.legacyIndex.owners[oldID] == parent.lastPathComponent,
            let existing = try? DistributionJob.open(ProjectAssets.legacy.appendingPathComponent(oldID)),
            existing.inputs.publicationImages == names,
            (try? String(contentsOf: existing.file("publication.md"), encoding: .utf8)) == text,

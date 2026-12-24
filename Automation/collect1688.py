@@ -1,0 +1,250 @@
+"""STATIQ offline WebArchive intake. Python 3.9+, beautifulsoup4. No login or browser state."""
+import plistlib
+import argparse, hashlib, json, os, re, sys, tempfile
+from pathlib import Path
+from urllib.parse import urlsplit, urljoin
+from concurrent.futures import ThreadPoolExecutor
+from bs4 import BeautifulSoup
+
+def offer(url):
+    u=urlsplit(url)
+    m=re.fullmatch(r'/offer/([1-9][0-9]{0,19})\.html/?',u.path)
+    if u.scheme not in ('http','https') or u.netloc not in ('detail.1688.com','m.1688.com') or not m:
+        raise ValueError('需要 1688 商品详情链接')
+    return m[1]
+
+def image_url(value):
+    if isinstance(value,dict):
+        value=value.get('url') or value.get('imageUrl') or value.get('fullPath')
+    if not isinstance(value,str) or not value.strip(): return
+    url=urljoin('https://cbu01.alicdn.com/',value.strip())
+    u=urlsplit(url)
+    if re.fullmatch(r'[a-zA-Z0-9.-]+\.alicdn\.com',u.netloc) and u.scheme in ('http','https') and re.search(r'\.(jpg|jpeg|png|webp|avif)(?:_|$)',u.path,re.I):
+        return u._replace(scheme='https',fragment='').geturl()
+
+def extract(raw,oid):
+    try: html=raw.decode('utf-8-sig')
+    except UnicodeDecodeError: html=raw.decode('gb18030','replace')
+    soup=BeautifulSoup(html,'html.parser')
+    title=soup.title.get_text(strip=True) if soup.title else ''
+    if re.search('安全验证|访问验证|登录|滑动验证|验证码|商品不存在|已下架|captcha',title,re.I) or soup.select_one('#nocaptcha, #login-form'):
+        raise ValueError('页面要求验证、登录或商品不可用')
+    canonical=soup.select_one('link[rel=canonical][href]')
+    if canonical and offer(canonical['href'])!=oid: raise ValueError('商品编号不一致')
+    images={}; specs=[]; colors={}
+    def add(v,kind='gallery',color=''):
+        color=str(color or '').strip()
+        if color: colors.setdefault(color,[])
+        for val in v if isinstance(v,list) else [v]:
+            url=image_url(val)
+            if not url: continue
+            tags=images.setdefault(url,[])
+            if kind not in tags: tags.append(kind)
+            if color and url not in colors[color]: colors[color].append(url)
+    def spec(k,v):
+        if isinstance(k,str) and isinstance(v,(str,int,float)) and k.strip() and str(v).strip():
+            line=k.strip()+'：'+str(v).strip()
+            if line not in specs: specs.append(line)
+    def walk(x,root=False):
+        nonlocal title
+        if isinstance(x,list):
+            for item in x: walk(item)
+        if not isinstance(x,dict): return
+        if str(x.get('offerId',oid))!=oid:
+            if root: raise ValueError('商品编号不一致')
+            return
+        if x.get('@type') in ('Product','ProductGroup'):
+            title=title or x.get('name','')
+            add(x.get('image'),'variant' if x.get('color') else 'gallery',x.get('color'))
+            for k in ('material','size','pattern','model'): spec(k,x.get(k))
+        for key,value in x.items():
+            if re.search('recommend|related|similar|advert|guess|otherOffer|shopOffer',key,re.I): continue
+            if key in ('imageList','offerImages','offerImageList','mainImages','mainImage','images'): add(value)
+            if key in ('skuProps','skuProperties','skuPropList') and isinstance(value,list):
+                for prop in value:
+                    if not isinstance(prop,dict) or not re.search('颜色|花色|配色|color',str(prop.get('prop',prop.get('name',prop.get('propName','')))),re.I): continue
+                    items=prop.get('value') or prop.get('values') or prop.get('propValueList') or []
+                    for item in items if isinstance(items,list) else [items]:
+                        if isinstance(item,dict):
+                            add(item.get('imageUrl') or item.get('image') or item.get('imagePath'),'variant',item.get('name') or item.get('value') or item.get('propValue'))
+                        elif isinstance(item,str): add(None,'variant',item)
+            if key in ('additionalProperty','attributes','productAttributes','offerAttributes','attributeList','featureList'):
+                for a in value if isinstance(value,list) else [value]:
+                    if isinstance(a,dict): spec(a.get('name') or a.get('attributeName') or a.get('featureName'),a.get('value',a.get('attributeValue',a.get('featureValue'))))
+            walk(value)
+    for s in soup.find_all('script'):
+        src=(s.string or '').strip()
+        # Safari may save JS object literals with non-JSON keys. Decode only
+        # the data arrays of the offer components, never execute the script.
+        if oid in src or canonical:
+            for key,pattern in (
+                ('skuProps',r'"skuModel"\s*:\s*\{\s*"skuProps"'),
+                ('mainImage',r'"label"\s*:\s*"商品主图"[^{}]{0,300}?"mainImage"'),
+                ('productAttributes',r'"productAttributes"\s*:\s*\{\s*"fields"\s*:\s*\{\s*"data"'),
+            ):
+                match=re.search(pattern+r'\s*:\s*(?=\[)',src)
+                if match:
+                    try: items,_=json.JSONDecoder().raw_decode(src,match.end())
+                    except ValueError: continue
+                    walk({key:items})
+        for m in re.finditer(r'(?:^|=\s*)(?=[\[{])',src):
+            try: obj,_=json.JSONDecoder().raw_decode(src[m.end():])
+            except ValueError: continue
+            walk(obj,True)
+    for tag in soup.select('meta[property="og:image"]'): add(tag.get('content'))
+    # Studio snapshots preserve rendered SKU rows but strip page scripts.
+    for group in soup.select('.module-od-sku-selection .feature-item'):
+        heading=group.select_one('.feature-item-label')
+        if not heading or not re.search('颜色|花色|配色|color',heading.get_text(strip=True),re.I): continue
+        for row in group.select('.expand-view-item'):
+            label=row.select_one('.item-label')
+            if not label: continue
+            color=label.get_text(strip=True) or label.get('title','')
+            img=row.select_one('img')
+            src=img.get('src') if img else None
+            if src and re.search(r'_(sum|b)\.jpg$',src):
+                add(re.sub(r'_(sum|b)\.jpg$','',src),'variant',color)
+                add(src,'thumbnail',color)
+            else: add(src,'variant',color)
+    for tag in soup.select('img'):
+        path=' '.join(str(t.get('id',''))+' '+' '.join(t.get('class',[])) for t in [tag,*tag.parents])
+        if re.search('recommend|related|similar|avatar|logo|icon|banner',path,re.I): continue
+        if not re.search('gallery|mainImage|main-image|preview|sku|detail-desc|desc-img|description|detail-content|mod-detail-bd',path,re.I): continue
+        src=next((tag.get(k) for k in ('data-origin','data-original','data-lazyload-src','data-src','src') if tag.get(k)),None)
+        sku=re.search('sku',path,re.I)
+        color=tag.get('data-color') or (tag.get('alt') if sku else '')
+        add(src,'variant' if sku else 'detail' if 'desc' in path else 'gallery',color)
+    # Package dimensions have one header per column, not key/value pairs.
+    package_tables={id(t) for t in soup.select('table') if '长(cm)' in t.get_text() and '宽(cm)' in t.get_text()}
+    for row in soup.select('tr'):
+        if id(row.find_parent('table')) in package_tables: continue
+        if any(re.search('recommend|similar',str(a.get('class')),re.I) for a in row.parents): continue
+        cells=[c.get_text(' ',strip=True) for c in row.find_all(['td','th'],recursive=False)]
+        if cells and len(cells)%2==0 and re.search('材质|尺寸|风格|品牌|货号|颜色|重量|型号|容量|产地|面料|图案|规格|长度|箱包|里料|流行元素|上市|肩带|硬度|形状|结构|开盖|功能|净重|宽度|高度|厚度|工艺|适用|类别|包装|款式|成分', ' '.join(cells[::2])):
+            for k,v in zip(cells[::2],cells[1::2]): spec(k,v)
+    for block in soup.select('[class*="attribute-item"],[class*="attributeItem"],[class*="prop-item"]'):
+        cells=list(block.stripped_strings)
+        if len(cells)==2: spec(*cells)
+    return dict(offer=oid,title=title,images=images,colors=colors,specs=specs)
+
+def latest_archive(folder):
+    files=sorted(((f.stat().st_mtime_ns,f) for f in folder.iterdir()
+                  if f.suffix.lower()=='.webarchive' and not f.is_symlink() and f.is_file()),reverse=True)
+    if not files: raise ValueError('下载目录没有 .webarchive 文件')
+    if len(files)>1 and files[0][0]==files[1][0]: raise ValueError('最新归档时间相同，请指定文件')
+    return files[0][1]
+
+def archive_source(path,oid):
+    """Use only embedded bytes. Never request a missing resource or execute HTML."""
+    if path.stat().st_size>256*1024**2:
+        raise ValueError('网页归档超过 256 MiB')
+    with path.open('rb') as stream:
+        archive=plistlib.load(stream)
+    if not isinstance(archive,dict):
+        raise ValueError('无效的 Safari 网页归档')
+    main=archive.get('WebMainResource')
+    if not isinstance(main,dict) or (oid and offer(main.get('WebResourceURL',''))!=oid):
+        raise ValueError('网页归档商品编号不一致')
+    raw=main.get('WebResourceData')
+    if not isinstance(raw,bytes) or not raw:
+        raise ValueError('归档缺少主页面')
+    images={}
+    def index(frame):
+        for r in frame.get('WebSubresources',[]):
+            if not isinstance(r,dict): continue
+            url=image_url(r.get('WebResourceURL'))
+            b=r.get('WebResourceData')
+            if url and isinstance(b,bytes) and len(b)<=12*1024**2:
+                images[url]=b
+        for child in frame.get('WebSubframeArchives',[]):
+            if isinstance(child,dict): index(child)
+    index(archive)
+    def offline(url):
+        if url not in images: raise ValueError('归档未包含该图片')
+        return images[url]
+    offline.offer_id=offer(main.get('WebResourceURL',''))
+    offline.previews={u[:-6]:b for u,b in images.items() if u.endswith('_b.jpg')}
+    return raw,offline
+
+def collect(url,root,source=None,read=None,originals=None):
+    oid=offer(url) if url else None
+    if source and source.suffix.lower()=='.webarchive':
+        raw,read=archive_source(source,oid)
+        oid=read.offer_id
+    else:
+        if not oid or read is None: raise ValueError('请提供本次 Safari 网页归档')
+        raw=source.read_bytes() if source else read('https://detail.1688.com/offer/'+oid+'.html')
+    url='https://detail.1688.com/offer/'+oid+'.html'
+    print('商品',url)
+    out=Path(tempfile.mkdtemp(prefix=oid+'-',dir=root))
+    print('暂存',out,flush=True)
+    (out/'page.html').write_bytes(raw)
+    data=extract(raw,oid)
+    data['url']=url
+    data['files']={}; data['errors']={}
+    def download(u):
+        try:
+            try: b=read(u)
+            except ValueError:
+                name=urlsplit(u).path.rsplit('/',1)[-1]
+                if not originals or not re.fullmatch(r'O1CN[\w-]+!!\d+-\d+-cib\.(?:jpg|png|webp)',name): raise
+                local=originals/name
+                if local.is_symlink() or not local.is_file() or local.stat().st_size>12*1024**2: raise
+                b=local.read_bytes()
+            ext=next((e for sig,e in [(b'\xff\xd8\xff','jpg'),(b'\x89PNG\r\n\x1a\n','png')] if b.startswith(sig)),None)
+            if b[:4]==b'RIFF' and b[8:12]==b'WEBP': ext='webp'
+            if b[4:12] in (b'ftypavif',b'ftypavis'): ext='avif'
+            if not ext or len(b)<128: raise ValueError('未取得有效图片')
+            return b,ext
+        except (OSError,ValueError) as err: return None,str(err)
+    queue=sorted(data['images'],key=lambda u:'variant' not in data['images'][u])
+    seen={}
+    with ThreadPoolExecutor(4) as pool:
+        for u,(b,ext) in zip(queue,pool.map(download,queue[:60])):
+            if not b: data['errors'][u]=ext; continue
+            key=hashlib.sha256(b).digest()
+            if key not in seen:
+                seen[key]=f'candidate-{len(seen)+1:03d}.'+ext
+                (out/seen[key]).write_bytes(b)
+            data['files'][u]=seen[key]
+    data['previews']={}
+    for u in data['errors']:
+        b=getattr(read,'previews',{}).get(u)
+        if b and b.startswith(bytes.fromhex('ffd8ff')):
+            name=f"preview-{len(data['previews'])+1:03d}.jpg"
+            (out/name).write_bytes(b)
+            data['previews'][u]=name
+    data['missing_colors']=[c for c,urls in data['colors'].items() if not any(u in data['files'] for u in urls)]
+    data['thumbnail_only']=[c for c,urls in data['colors'].items()
+        if c not in data['missing_colors'] and not any(u in data['files'] and 'thumbnail' not in data['images'][u] for u in urls)]
+    if data['thumbnail_only']: print('仅有规格缩略图，需对照详情图',data['thumbnail_only'])
+    data['skipped']=max(0,len(queue)-60)
+    if data['specs']: (out/'specs.txt').write_text('\n'.join(data['specs']),encoding='utf8')
+    (out/'manifest.json').write_text(json.dumps(data,ensure_ascii=False,indent=2),encoding='utf8')
+    print('候选图片',len(seen),'参数',len(data['specs']),'配色',list(data['colors']),'缺图',data['missing_colors'])
+    if not seen or not data['specs'] or not data['colors'] or data['missing_colors'] or data['skipped']:
+        raise ValueError('素材不全或页面动态加载，需要复核，未建档')
+    print('候选已提取，须核对原图、款色及参数后再上新')
+    return out
+
+def run(argv=None):
+    p=argparse.ArgumentParser(prog='media launch collect',allow_abbrev=False,
+                              description='仅离线读取 Safari 网页归档')
+    p.add_argument('url',nargs='?')
+    p.add_argument('--webarchive',type=Path)
+    p.add_argument('--root',type=Path,default=Path(tempfile.gettempdir()))
+    p.add_argument('--originals',type=Path,default=Path.home()/'Downloads')
+    args=p.parse_args(argv)
+    source=args.webarchive or latest_archive(Path.home()/'Downloads')
+    if source.suffix.lower()!='.webarchive' or source.is_symlink() or not source.is_file():
+        raise ValueError('需要 .webarchive 文件')
+    print('使用本地文件',source)
+    collect(args.url,args.root,source,originals=args.originals)
+
+
+if __name__=='__main__':
+    os.umask(0o077)
+    try:
+        run()
+    except (ValueError,OSError,RecursionError) as err:
+        sys.exit('未完成：'+str(err))

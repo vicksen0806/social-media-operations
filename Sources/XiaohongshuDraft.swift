@@ -67,6 +67,7 @@ extension DistributionJob {
         let preview: Data?
         let images: [Data]?
         let display: Data?
+        let declareAI: Bool?
         let exactTopics: Bool?
     }
 
@@ -107,6 +108,7 @@ extension DistributionJob {
         let draft = try SafariDraft(format: "content-workflows." + (platform == .xiaohongshu ? "xhs" : platform.rawValue) + ".v1", title: post.title, body: post.body,
             order: ordered == nil && platform != .x ? png(cover) : nil, preview: ordered == nil && platform == .xianyu ? png(vectorPreview) : nil,
             images: ordered?.map(png), display: ordered == nil ? png(display) : nil,
+            declareAI: platform == .xiaohongshu ? declareAI : nil,
             exactTopics: [.xiaohongshu, .douyin].contains(platform) && inputs.styleFile.pathExtension.lowercased() == "txt" ? true : nil)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.withoutEscapingSlashes, .sortedKeys]

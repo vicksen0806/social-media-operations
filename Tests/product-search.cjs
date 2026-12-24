@@ -1,0 +1,82 @@
+const test=require('node:test')
+const assert=require('node:assert/strict')
+const vm=require('node:vm')
+const source=require('node:fs').readFileSync(require('node:path').join(__dirname,'..','product-driver.js'),'utf8')
+const a={id:'a'.repeat(24),code:'TX-8',title:'托特包'}
+const b={...a,id:'b'.repeat(24)}
+function inspect(plan,items,total=items.length){
+  const calls=[]
+  const tabs=Object.assign(()=>[],{lengthIgnored:0})
+  const w={id:()=>1,name:()=>'Second Account — 店',tabs}
+  let current=()=>({name:()=>'店',url:()=>''})
+  Object.defineProperty(w,'currentTab',{get:()=>current,set:v=>{current=()=>v}})
+  Object.defineProperty(tabs,'length',{value:1})
+  tabs.push=x=>{tabs[0]=x}
+  const safari={windows:Object.assign(()=>[w],{byId:()=>w}),activate(){},
+    Tab:({url})=>({get url(){return ()=>url},set url(next){url=next},name:()=>'店',close(){}}),
+    doJavaScript:code=>code.includes('const body=')?'ready':code.startsWith('document.body')?true:vm.runInNewContext(code,{visit(op,p){
+      calls.push([op,p.id||p.article])
+      if(op==='results')return {total,items}
+      if(op==='start')return {title:a.title,code:a.code,names:['红色']}
+      return true
+    }})}
+  const run=vm.runInNewContext(source+'\nrun',{ObjC:{import(){},unwrap:v=>v},
+    $:{NSString:{stringWithContentsOfFileEncodingError:()=>'(function(op,p){return visit(op,p)})'},NSUUID:{UUID:{UUIDString:'test'}}},
+    Application:()=>safari,delay(){}})
+  const result=JSON.parse(run([JSON.stringify({id:'',...plan}),'page']))
+  assert.equal(result.submitted,false)
+  assert.equal(calls.filter(([op])=>op==='search').length,1)
+  return {result,calls}
+}
+test('ID is authoritative even among duplicate article numbers',()=>{
+  const {result,calls}=inspect({id:a.id,article:a.code},[b,a])
+  assert.equal(result.id,a.id);assert.equal(result.ok,true)
+  assert.equal(calls[0][1],a.id)
+})
+test('No ID match never falls back to an article',()=>{
+  const {result,calls}=inspect({id:a.id,article:a.code},[b])
+  assert.equal(result.ok,false);assert.ok(!calls.some(([op])=>op==='start'))
+})
+test('Only exact unique article resolves to ID',()=>{
+  const {result}=inspect({article:a.code},[{...b,code:'TX-88'},a])
+  assert.equal(result.id,a.id);assert.equal(result.ok,true)
+})
+test('Duplicate or incomplete article results stop before edit',()=>{
+  for(const [items,total] of [[[a,b],2],[[a],21],[[],0]]){
+    const {result,calls}=inspect({article:a.code},items,total)
+    assert.equal(result.ok,false);assert.ok(!calls.some(([op])=>op==='start'))
+  }
+})
+test('expired editor and list stop before any field or button interaction',()=>{
+  const page=require('node:fs').readFileSync(require('node:path').join(__dirname,'..','product-page.js'),'utf8')
+  for (const message of ['页面过期提醒','当前页面已失效','您已在其他页面切换了账号']) {
+    for (const op of ['query','search','start','begin','upload','accept','clear','verify']) {
+      const run=vm.runInNewContext(page,{document:{body:{innerText:message}}})
+      assert.throws(()=>run(op,{}),/页面已过期/)
+    }
+  }
+})
+test('verified editor skips expired background list and never navigates',()=>{
+  const edit='https://ark.xiaohongshu.com/app-item/good/edit/'+a.id
+  const editor={url:()=>edit,name:()=> '店'}
+  const old={url:()=> 'https://ark.xiaohongshu.com/app-item/list/unShelf'}
+  const w={id:()=>1,name:()=> 'Second Account — 店',tabs:()=>[old,editor]}
+  Object.defineProperty(w,'currentTab',{get:()=>()=>editor,set:v=>assert.equal(v,editor)})
+  const calls=[]
+  const safari={activate(){},windows:Object.assign(()=>[w],{byId:()=>w}),
+    doJavaScript:(code,{in:tab})=>{
+      if(code.includes('const body='))return tab===editor?'ready':'expired'
+      if(code.startsWith('document.body'))return true
+      return vm.runInNewContext(code,{visit(op,p){
+        calls.push(op)
+        assert.equal(p.reuse,true)
+        return {title:a.title,code:a.code,names:['红色']}
+      }})
+    }}
+  const run=vm.runInNewContext(source+'\nrun',{ObjC:{import(){},unwrap:v=>v},
+    $:{NSString:{stringWithContentsOfFileEncodingError:()=>'(function(op,p){return visit(op,p)})'},NSUUID:{UUID:{UUIDString:'test'}}},
+    Application:()=>safari,delay(){}})
+  const r=JSON.parse(run([JSON.stringify({id:a.id,article:a.code}),'page']))
+  assert.equal(r.reusedEditor,true);assert.equal(r.ok,true)
+  assert.equal(r.submitted,false);assert.deepEqual(calls,['start'])
+})
