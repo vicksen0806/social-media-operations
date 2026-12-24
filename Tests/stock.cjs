@@ -1,0 +1,78 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'stock-page.js'), 'utf8');
+const icon = 'https://gw.alicdn.com/imgextra/i3/O1CN01kyt5d91RcxjlJY6kP_!!6000000002133-2-tps-160-160.png';
+function element(textContent, children = {}) {
+  return { textContent, querySelectorAll: s => children[s] || [], querySelector: s => children[s]?.[0],
+    getClientRects: () => [1], disabled: false, clicks: 0, click() { this.clicks++; } };
+}
+function shop(checked = true, name = 'STATIQ的店', src = icon) {
+  const box = { ...element(), checked };
+  return { ...element('', { 'sl-checkbox':[box], 'img.shopLogo':[{src}],
+    '.choose-shop-list-item-msg-shopName':[element(name)] }),
+    classList: { contains: () => box.checked }, box };
+}
+function fixture(rows, host = 'global-od-distribute') {
+  const submit = element(' 立即铺货（单店） ');
+  const panel = element('', { '.dialog-header':[element('确认店铺')], '.choose-shop-list-item':rows,
+    '.footer-box sl-button':[submit] });
+  const title = element('铺货成功');
+  const dialog = element('', { '.dialog-header-label, .dialog-toast-content':[title] });
+  const open = element('立即铺货');
+  open.click = () => { panel.open = true; };
+  const shell = { shadowRoot:element('', {
+    [host+'-confirmshop']:[{shadowRoot:element('', {'#shop-drawer-confirmshop':[panel]})}],
+    [host+'-dialog-global']:[{shadowRoot:element('', {'#global-dialog':[dialog]})}]
+  }), getAttribute: () => '123' };
+  panel.getRootNode = () => ({host:{getRootNode: () => ({host:shell})}});
+  const document = element('', { [host]:[shell], '#consign button[data-click="CONSIGN_DF"]':[open] });
+  document.readyState = 'complete';
+  const run = require('node:vm').runInNewContext(src, { document, window:{},
+    location:{ origin:'https://detail.1688.com', pathname:'/offer/123.html' },
+    getComputedStyle: () => ({visibility:'visible'}) });
+  const call = action => run(action, '123');
+  assert.match(run('open', '321'), /不一致/);
+  assert.equal(call('ready'), 'ready');
+  assert.equal(call('open'), 'opened');
+  return { call, submit, title, dialog };
+}
+for (const host of ['global-od-distribute', 'channel-toolbox-simple-distribute']) {
+  test(host + ' verifies and submits once', () => {
+    const row = shop();
+    const { call, submit, title, dialog } = fixture([row], host);
+    assert.equal(call('choose'), 'selected');
+    assert.equal(row.box.clicks, 0);
+    assert.equal(call('submit'), 'submitted');
+    assert.match(call('submit'), /重复/);
+    assert.equal(submit.clicks, 1);
+    assert.equal(call('result'), 'wait');
+    dialog.open = true;
+    title.textContent = '部分铺货成功';
+    assert.notEqual(call('result'), 'success');
+    title.textContent = '铺货成功';
+    assert.equal(call('result'), 'success');
+  });
+}
+test('waits for checkbox without toggling twice', () => {
+  const row = shop(false);
+  const { call } = fixture([row]);
+  assert.equal(call('choose'), 'wait');
+  assert.equal(call('choose'), 'wait');
+  assert.equal(row.box.clicks, 1);
+  row.box.checked = true;
+  assert.equal(call('choose'), 'selected');
+});
+test('changed selection, wrong shop, duplicate, wrong channel or multi-shop never submits', () => {
+  for (const rows of [[shop(true,'其他')],[shop(),shop()],[shop(true,'STATIQ的店','wrong')],[shop(),shop(true,'其他')]]) {
+    const { call, submit } = fixture(rows);
+    assert.notEqual(call('choose'), 'selected');
+    assert.notEqual(call('submit'), 'submitted');
+    assert.equal(submit.clicks, 0);
+  }
+  const rows = [shop(), shop(false,'其他')];
+  const { call, submit } = fixture(rows);
+  assert.equal(call('choose'), 'selected');
+  rows[1].box.checked = true;
+  assert.notEqual(call('submit'), 'submitted');
+  assert.equal(submit.clicks, 0);
+});

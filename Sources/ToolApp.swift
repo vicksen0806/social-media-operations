@@ -222,7 +222,7 @@ struct StudioApp: App {
     }
 
     var body: some Scene {
-        Window(windowTitle, id: "private-tool") {
+        Window(windowTitle, id: "private-tool" + ((Bundle.main.object(forInfoDictionaryKey: "StudioBetaNumber") as? String).map { "-0.1.23-beta-" + $0 } ?? "")) {
             GeometryReader { viewport in
                 switch PrivateTool.current {
                 case .media: PrivateMediaWindow(detailWidth: viewport.size.width)
@@ -243,7 +243,7 @@ private struct PrivateMediaWindow: View {
     @StateObject private var hotspots = AIHotspotStore()
     @StateObject private var museTrigger = MuseTrigger()
     private let pagePadding: CGFloat = 14
-    private let mediaPages = ["AI 热点脑暴", "平台热榜", "内容分发", "Muse 定时触发"]
+    private let mediaPages = ["AI 热点脑暴", "平台热榜", "内容分发", "铺货", "Muse 定时触发"]
     private let hotspotTimer = Timer.publish(every: 60, on: .main, in: .common).autoconnect()
     private var hotspotPageIsOpen: Bool { mediaSelection == "AI 热点脑暴" }
 
@@ -280,6 +280,7 @@ private struct PrivateMediaWindow: View {
                 .allowsHitTesting(showsDistribution)
                 .accessibilityHidden(!showsDistribution)
                 if mediaSelection == "AI 热点脑暴" { AIHotspotView(store: hotspots) }
+                if mediaSelection == "铺货" { StockView(working: $working) }
                 if mediaSelection == "Muse 定时触发" {
                     ScrollView { MuseTriggerView(trigger: museTrigger) }
                 }

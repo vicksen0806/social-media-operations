@@ -13,15 +13,17 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.1.22</string>
+	<string>0.1.23</string>
 	<key>CFBundleVersion</key>
-	<string>23</string>
+	<string>24</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>13.0</string>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>Studio 通过 Safari 填写所选账号的草稿，并在你点击同步时读取 对应账号的小红书、抖音、X 和闲鱼作品数据，并通过 Chrome 向已绑定的 Muse 会话发送消息</string>
+	<string>通过 Safari 保存商品网页、向指定小红书店铺铺货、填写草稿和读取作品数据，并通过 Chrome 控制 Muse。</string>
 	<key>NSDocumentsFolderUsageDescription</key>
 	<string>Studio读取文稿中工作室和自媒体运营的提示词，用于复制到剪贴板。</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>核对 Safari 保存的 1688 商品网页归档。</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSPhotoLibraryUsageDescription</key>

@@ -1,0 +1,84 @@
+(function (action, id) {
+  'use strict';
+  if (!/^\d+$/.test(id) || location.origin !== 'https://detail.1688.com' ||
+      location.pathname !== '/offer/' + id + '.html') return '当前页面与指定的 1688 商品不一致';
+  const all = (root, selector) => Array.from(root?.querySelectorAll(selector) || []);
+  const shown = el => !!el?.getClientRects().length && getComputedStyle(el).visibility === 'visible';
+  const label = el => el?.textContent.trim();
+  const key = Symbol.for('studio.stock.' + id);
+  const state = window[key] || (window[key] = {});
+  // 1688 channel-toolbox 1.0.90 uses two nested open shadow roots.
+  const hosts = ['global-od-distribute', 'channel-toolbox-simple-distribute'];
+  function panels(component, selector) {
+    return hosts.flatMap(host => all(document, host)
+      .flatMap(el => all(el.shadowRoot, host + '-' + component)))
+      .flatMap(el => all(el.shadowRoot, selector))
+      .filter(el => el.open === true);
+  }
+  const dialogs = panels('dialog-global', '#global-dialog').concat(panels('pc-toast-global', '#global-dialog-toast'));
+  if (action === 'result') {
+    if (!state.submitted || dialogs.length !== 1) return 'wait';
+    const title = dialogs[0].querySelector('.dialog-header-label, .dialog-toast-content');
+    if (!shown(title)) return 'wait';
+    if (label(title) === '铺货成功') return 'success';
+    return /失败|部分铺货成功|异常/.test(label(title)) ? '1688 未确认完整铺货成功，请查看当前页面' : 'wait';
+  }
+  if (state.submitted) return '已点击单店铺货，请勿重复提交';
+  if (dialogs.length) return '请先处理 1688 提示框';
+  const drawers = panels('confirmshop', '#shop-drawer-confirmshop');
+  if (action === 'ready' || action === 'open') {
+    if (state.opened || drawers.length) return '店铺面板已打开，请勿重复操作';
+    const buttons = all(document, '#consign button[data-click="CONSIGN_DF"]')
+      .filter(el => shown(el) && label(el) === '立即铺货');
+    if (buttons.length > 1) return '存在多个分销代发入口';
+    if (document.readyState !== 'complete' || !buttons.length || buttons[0].disabled) return 'wait';
+    if (action === 'ready') return 'ready';
+    state.opened = true;
+    buttons[0].click();
+    return 'opened';
+  }
+  if (!state.opened) return '页面已刷新，请重新核对商品';
+  if (drawers.length > 1) return '存在多个确认店铺面板';
+  const panel = drawers[0];
+  if (!panel || !shown(panel.querySelector('.dialog-header'))) return 'wait';
+  const offer = panel.getRootNode().host.getRootNode().host.getAttribute('offerid');
+  if (offer && offer !== String(id)) return '店铺面板与当前商品不一致';
+  const rows = all(panel, '.choose-shop-list-item');
+  if (!rows.length) return 'wait';
+  // The channel icon is the shopLogo fallback when the shop has no custom logo.
+  // Exact Xiaohongshu asset from the 1688 channel list. Unknown icons fail closed.
+  const targets = rows.filter(row => {
+    const icon = row.querySelector('img.channelIcon') || row.querySelector('img.shopLogo');
+    return label(row.querySelector('.choose-shop-list-item-msg-shopName')) === 'STATIQ的店' &&
+      icon?.src === 'https://gw.alicdn.com/imgextra/i3/O1CN01kyt5d91RcxjlJY6kP_!!6000000002133-2-tps-160-160.png';
+  });
+  if (targets.length !== 1) return '无法唯一确认小红书 STATIQ的店，已停止';
+  const target = targets[0];
+  for (const row of rows) {
+    const boxes = all(row, 'sl-checkbox');
+    if (boxes.length !== 1 || typeof boxes[0].checked !== 'boolean' ||
+        boxes[0].checked !== row.classList.contains('item-checked') || boxes[0].indeterminate) return 'wait';
+    if (row !== target && boxes[0].checked) return '同时勾选了其他店铺，已停止';
+  }
+  const box = target.querySelector('sl-checkbox');
+  if (!shown(box) || box.disabled) return 'wait';
+  if (!box.checked) {
+    if (action !== 'choose') return '店铺选择已改变，已停止';
+    if (!state.checkRequested) {
+      state.checkRequested = true;
+      box.click();
+    }
+    return 'wait';
+  }
+  const buttons = all(panel, '.footer-box sl-button').filter(el =>
+    shown(el) && label(el).replace(/\s/g, '') === '立即铺货（单店）');
+  if (buttons.length !== 1 || buttons[0].disabled !== false || buttons[0].loading) return 'wait';
+  if (action === 'choose') {
+    state.selected = target;
+    return 'selected';
+  }
+  if (action !== 'submit' || state.selected !== target) return '请重新核对选中的店铺';
+  state.submitted = true;
+  buttons[0].click();
+  return 'submitted';
+})

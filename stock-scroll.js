@@ -1,0 +1,69 @@
+(function(action,id,token){
+  if(location.origin!=='https://detail.1688.com'||location.pathname!=='/offer/'+id+'.html') return '商品链接已改变'
+  const key=Symbol.for('studio.scroll.'+token)
+  const host=document.querySelector('#description .html-description')
+  const scope=host?.shadowRoot||host
+  const detail=scope?.querySelector('#detail')||scope
+  const images=Array.from(detail?.querySelectorAll('img')||[])
+  const urls=images.map(img=>img.currentSrc||img.src)
+  const signature=JSON.stringify(urls)
+  // Only the in-page section counts. The sticky navigation repeats its title.
+  const description=document.querySelector('#description')
+  const title=document.querySelector('#sameProduct .common-title')
+  const rect=title?.getBoundingClientRect()
+  const end=description?.getBoundingClientRect().bottom
+  if(!Number.isFinite(end)) return '未找到商品详情区，已停止滚动'
+  const limit=rect?.height>0 && rect.top>=end-3 ? rect.bottom : end
+  const boundary=Math.round(scrollY+limit)
+  const reached=limit<=innerHeight+3
+  const loaded=images.length>0 && images.every((img,i)=>img.complete && img.naturalWidth>1 && img.naturalHeight>1 && /^https:\/\//.test(urls[i]))
+  if(!window[key]){
+    window[key]={stable:0,retries:0}
+    window.scrollTo({top:0,behavior:'instant'})
+    return 'wait'
+  }
+  const state=window[key]
+  if(action==='scroll'){
+    if(!reached){
+      state.stable=0
+      window.scrollTo({top:Math.min(boundary-innerHeight,scrollY+Math.max(1,Math.floor(innerHeight*0.75))),behavior:'instant'})
+      return 'wait'
+    }
+    if(!loaded){
+      state.stable=0
+      images.forEach(img=>{img.loading='eager'})
+      if(++state.retries===12) window.scrollTo({top:0,behavior:'instant'})
+      if(state.retries>60) return '商品详情图未加载完整，请检查网页后重试'
+      return 'wait'
+    }
+    state.stable=state.boundary===boundary && state.signature===signature ? state.stable+1 : 0
+    state.boundary=boundary
+    state.signature=signature
+    return state.stable>=7 ? signature : 'wait'
+  }
+  if(action!=='snapshot'||!loaded||!reached||state.stable<7||state.signature!==signature||state.boundary!==boundary) return '页面或详情图仍在变化，请重试'
+  const root=document.documentElement.cloneNode(true)
+  const target=root.querySelector('#description .html-description')
+  const block=document.createElement('div')
+  block.className='html-description'
+  block.style.cssText='display:block;width:100%;overflow:visible;height:auto'
+  const copy=detail.cloneNode(true)
+  copy.querySelectorAll('style,script,source').forEach(el=>el.remove())
+  copy.querySelectorAll('*').forEach(el=>{el.style.maxWidth='100%'})
+  copy.querySelectorAll('img').forEach((img,i)=>{
+    img.removeAttribute('srcset')
+    img.src=urls[i]
+    img.style.cssText='display:block;max-width:100%;height:auto;margin:0 auto'
+  })
+  block.append(copy)
+  target.replaceWith(block)
+  root.querySelectorAll('iframe,frame,object,embed,meta[http-equiv],link[rel=preload],link[rel=prefetch]').forEach(el=>el.remove())
+  // Drop recommendation cards before WebKit eagerly loads the cloned page.
+  root.querySelectorAll('#sameProduct,#shopProductRecommend,[data-module="od_same_product"],[data-module="od_shop_product_recommend"]').forEach(el=>el.remove())
+  root.querySelectorAll('img').forEach(img=>{img.loading='eager'})
+  const security=document.createElement('meta')
+  security.httpEquiv='Content-Security-Policy'
+  security.content="default-src 'none'; img-src data: https://*.alicdn.com https://*.1688.com; style-src 'unsafe-inline' https://*.alicdn.com https://*.1688.com"
+  root.querySelector('head').prepend(security)
+  return '<!DOCTYPE html>'+root.outerHTML
+})
