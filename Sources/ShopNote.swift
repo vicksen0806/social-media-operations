@@ -13,6 +13,9 @@ struct ShopNote {
     static func project(_ folder: URL, files: [URL]) throws -> VideoMaterials? {
         let texts = files.filter { $0.pathExtension.lowercased() == "txt" }
         let note = texts.first { $0.lastPathComponent.lowercased() == "note.txt" }
+        if note == nil && texts.contains(where: { $0.lastPathComponent.lowercased().hasPrefix("source-specs-") }) {
+            throw DistributionError.message("商品待写稿，请按已录入规格完成 note.txt，不能将来源资料当作笔记。")
+        }
         var pictures = [Int: URL]()
         for url in files {
             let stem = url.deletingPathExtension().lastPathComponent.lowercased()

@@ -11,7 +11,8 @@ enum ProductCLI {
 
     static func perform(_ args: [String]) throws -> (Data, Int32) {
         let invalid = DistributionError.message("product inspect [--id ID [--project DIR] | --article CODE | --project DIR] 或 product bind --id ID --project DIR --sku 规格=main-001.png [--skip-sku 规格]，再 product fill --project DIR [--execute]。不支持提交。")
-        guard let action = args.first, ["fill","inspect","bind","return"].contains(action) else { throw invalid }
+        guard let action = args.first, ["fill","inspect","bind","return","images"].contains(action) else { throw invalid }
+        let imagesOnly = action == "images"
         var rest = args.dropFirst(), id = "", path = "", execute = false
         var article = "", reviewToken = ""
         var replace = false, newList = false, refreshList = false
@@ -95,7 +96,9 @@ enum ProductCLI {
                 plan["offerID"] = try ProductBinding.offerNumber(source)
             }
         } else {
-            guard !path.isEmpty, !id.isEmpty, ProductBinding.validSpecs(sku,skipping:skippedSpecs) else { throw invalid }
+            guard !path.isEmpty, !id.isEmpty, imagesOnly
+                    ? (path.hasPrefix("/") && sku.isEmpty && saved == nil)
+                    : ProductBinding.validSpecs(sku,skipping:skippedSpecs) else { throw invalid }
             plan["skippedSpecs"] = skippedSpecs
             let dir = URL(fileURLWithPath:path,isDirectory:true)
             let files = try FileManager.default.contentsOfDirectory(atPath: dir.path)
@@ -126,6 +129,14 @@ enum ProductCLI {
             plan["folder"] = dir.path
             let source = (try? String(contentsOf:dir.appendingPathComponent("source-specs-001.txt"),encoding:.utf8)) ?? ""
             plan["source"] = source
+            if imagesOnly {
+                guard let code = ProductBinding.articleNumber(source) else { throw invalid }
+                plan["article"] = code
+                plan["offerID"] = try ProductBinding.offerNumber(source)
+                plan["imagesOnly"] = true
+                plan["firstBinding"] = true
+                pendingSource = source
+            }
             if saved != nil || action == "bind" {
                 let record = try ProductBinding.make(dir,source:source,id:id,sku:sku,hashes:hashes,
                     skippedSpecs:skippedSpecs,platformArticle:saved?.article)

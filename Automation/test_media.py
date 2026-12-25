@@ -82,15 +82,42 @@ class Defaults(unittest.TestCase):
 
     def test_skip_receipt(self):
         args = ['product','fill','--project','demo','--execute']
-        receipt = dict(ok=True, product=dict(names=['红','蓝','白']), submitted=False,
+        receipt = dict(ok=True, product=dict(names=['红','蓝','白'],disabledSpecs=['蓝'],unverifiedSpecs=['蓝'],
+                                             mismatchedDimensions=[]), submitted=False,
+                       abnormalSpecs=['白'],eligibleSpecs=['红'],excludedSpecs=['蓝','白'],
+                       plannedEnabledSpecs=['红'],sku={'红':'main-001.png'},
                        skippedSpecs=['蓝','白'], enabledSpecs=['红'], pricesAndStockUnchanged=True,
                        status='review', reviewToken='token')
         self.assertEqual(self.cli(args,receipt.copy())[1],0)
+        self.assertEqual(self.cli(args,receipt.copy())[2]['noteSpecs'],['红'])
         for changed in [dict(skippedSpecs=['蓝']),dict(skippedSpecs=['白','白','蓝']),
                         dict(skippedSpecs=['蓝','黑']),dict(skippedSpecs=None),
                         dict(enabledSpecs=['红','蓝']),dict(enabledSpecs=[],skippedSpecs=['红','蓝','白']),
+                        dict(plannedEnabledSpecs=['白']),dict(sku={'蓝':'main-001.png'}),
+                        dict(abnormalSpecs=['红']),dict(product=dict(receipt['product'],unverifiedSpecs=['红'])),
                         dict(pricesAndStockUnchanged=False),dict(submitted=True)]:
-            self.assertEqual(self.cli(args,dict(receipt,**changed))[1],1)
+            _,code,out=self.cli(args,dict(receipt,noteSpecs=['白'],**changed))
+            self.assertEqual(code,1)
+            self.assertNotIn('noteSpecs',out)
+
+    def test_images_only(self):
+        with media.tempfile.TemporaryDirectory() as tmp:
+            args=['product','images','--id','a'*24,'--project',tmp]
+            receipt=dict(ok=True,id='a'*24,status='imagesChecked',submitted=False,reusedEditor=True,
+                         product=dict(names=['红'],enabledSpecs=[],unverifiedSpecs=['红']),
+                         selected='红',remainingSpecsMatch=True,skippedSpecs=['红'],plannedEnabledSpecs=[],
+                         abnormalSpecs=[],enabledSpecs=[])
+            self.assertEqual(self.cli(args,receipt.copy())[1],0)
+            done=dict(receipt,status='imagesReview',pricesAndStockUnchanged=True,main=5,detail=6,description='')
+            self.assertEqual(self.cli(args+['--execute'],done.copy())[1],0)
+            for change in [dict(main=0),dict(description='old'),dict(enabledSpecs=['红']),dict(abnormalSpecs=['红']),
+                           dict(selected='蓝'),dict(reusedEditor=False),dict(submitted=True)]:
+                _,code,out=self.cli(args+['--execute'],dict(done,**change))
+                self.assertEqual(code,1)
+                self.assertNotIn('noteSpecs',out)
+            (media.Path(tmp)/'product.json').touch()
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.cli(args,receipt)
 
     def test_collect_returns_manifest_skips(self):
         with media.tempfile.TemporaryDirectory() as tmp:
@@ -107,7 +134,9 @@ class Defaults(unittest.TestCase):
 
     def test_enabled_specs(self):
         for enabled in (['blue'],['blue','red']):
-            reply = dict(ok=True,product=dict(names=['blue','red']),submitted=False,enabledSpecs=enabled,
+            reply = dict(ok=True,product=dict(names=['blue','red'],unverifiedSpecs=[],disabledSpecs=[],
+                         mismatchedDimensions=[]),submitted=False,enabledSpecs=enabled,plannedEnabledSpecs=enabled,
+                         abnormalSpecs=[],eligibleSpecs=enabled,excludedSpecs=[],sku={k:'main-001.png' for k in enabled},
                          pricesAndStockUnchanged=True,status='review',reviewToken='token')
             _,code,_ = self.cli(['product','fill','--project','demo','--execute'],reply)
             self.assertEqual(code,0 if len(enabled)==2 else 1)

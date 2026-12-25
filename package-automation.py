@@ -6,7 +6,7 @@ import sys
 
 target = Path(sys.argv[1]) / 'Automation'
 target.mkdir(exist_ok=True)
-for script in ('media.py', 'archive.py', 'collect1688.py'):
+for script in ('media.py', 'archive.py', 'collect1688.py', 'verify_note.py'):
     copy2(Path(__file__).parent / 'Automation' / script, target / script)
 for name, module in [('beautifulsoup4', 'bs4'), ('soupsieve', 'soupsieve'), ('typing_extensions', 'typing_extensions.py')]:
     package = distribution(name)

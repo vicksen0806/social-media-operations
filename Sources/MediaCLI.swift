@@ -4,6 +4,8 @@ import AppKit
     static let usage = """
     media launch info | archive | collect | stock | product | distribute
     media launch product return --id ID --review-token TOKEN
+    media launch product images --project DIR --id ID [--execute]
+    media launch verify-note DIR
     media stock URL [--submit | --submit-only] [--execute]
     media product inspect [--id ID [--project DIR] | --article CODE | --project DIR]
     media product bind --project DIR --id ID --sku NAME=main-001.png [--sku ...] [--skip-sku NAME ...] [--replace]

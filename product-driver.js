@@ -1,4 +1,31 @@
 ObjC.import('Foundation')
+// Match an anomalous name to an exclusion only. Never use a prefix to sell
+// a variant. An unrelated missing or extra name is not explained by a split.
+function variantScope(lines,info){
+  const colors=Array.from(new Set(lines.filter(x=>/^颜色\s*[：:]/.test(x))
+    .flatMap(x=>x.replace(/^颜色\s*[：:]/,'').split(/[、,，]/)).map(x=>x.trim()).filter(Boolean)))
+  const names=info.names,abnormal=[],split=[],exclude=new Set()
+  const typeError=n=>/[;；]\s*足银\s*[;；]?\s*$/.test(n)
+  for(const original of colors){
+    const parts=original.split(/[;；]/).map(s=>s.trim())
+    const shortened=parts.length>1&&parts[0]&&!names.includes(original)&&names.includes(parts[0])
+    if(!shortened&&!typeError(original))continue
+    abnormal.push(original)
+    if(shortened){split.push(original);exclude.add(parts[0])}
+    if(names.includes(original))exclude.add(original)
+  }
+  for(const name of names)if(typeError(name))exclude.add(name)
+  const same=(a,b)=>JSON.stringify(a.slice().sort())===JSON.stringify(b.slice().sort())
+  const expected=colors.filter(n=>!abnormal.includes(n))
+  const remaining=names.filter(n=>!exclude.has(n))
+  const blocked=new Set([...(info.disabledSpecs||[]),...(info.unverifiedSpecs||[]),...(info.mismatchedDimensions||[])])
+  const eligible=remaining.filter(n=>!blocked.has(n)&&(!colors.length||expected.includes(n)))
+  return {abnormalSourceSpecs:abnormal,abnormalSpecs:names.filter(n=>exclude.has(n)),
+    ...(split.length?{possibleSplitSpecs:split}:{}),
+    specsMatch:colors.length>0&&same(colors,names),
+    remainingSpecsMatch:expected.length>0&&same(expected,remaining),
+    eligibleSpecs:eligible,excludedSpecs:names.filter(n=>!eligible.includes(n))}
+}
 function run(argv){
   const [raw,path]=argv, plan=JSON.parse(raw)
   let id=plan.id
@@ -54,6 +81,9 @@ function run(argv){
     check(found.length<=1,'重复编辑页，请保留一个')
     // First read of an existing editor requires an exact local source match.
     const reuse=found.length===1
+    const imagesOnly=plan.imagesOnly===true
+    if(imagesOnly)check(reuse&&plan.firstBinding&&plan.folder&&plan.article&&plan.source&&
+      !Object.keys(plan.sku).length&&!plan.skippedSpecs.length,'仅填图须复用未绑定的同一商品原页')
     const home='https://ark.xiaohongshu.com/app-system/home'
     const sources=reuse?[]:refresh?live(list):[list,base+'list/shelf',base+'list',base+'list/all',home].flatMap(live)
     const win=reuse?found[0][0]:sources.length?sources[0][0]:windows()[0]
@@ -71,7 +101,7 @@ function run(argv){
       wait(()=>profile(win),'Safari 账号变化，请检查 Second Account',15)
       const target=['list','query','search','results','refresh','fresh'].includes(op)?list:edit
       check((tab.url()||'').split('?')[0]===target,'Safari 页面变化')
-      const arg=JSON.stringify(Object.assign({id,key,article:plan.article},extra||{}))
+      const arg=JSON.stringify(Object.assign({id,key,article:plan.article,imagesOnly},extra||{}))
       const script='(()=>{try{return JSON.stringify({data:'+page+'('+JSON.stringify(op)+','+arg+')})}catch(e){return JSON.stringify({error:e.message})}})()'
       const result=JSON.parse(safari.doJavaScript(script,{in:tab}))
       if(result.error)throw Error(result.error)
@@ -169,22 +199,16 @@ function run(argv){
     delay(.5)
     const act=(op,x)=>call(tab,op,x)
     const skippedSpecs=plan.skippedSpecs||[]
-    const info=act('start',{reuse,row:rows?rows[0]:null,skippedSpecs,requireSkuID:true,inspectOnly:!plan.folder&&!plan.execute,
+    const info=act('start',{reuse,row:rows?rows[0]:null,skippedSpecs,requireSkuID:true,inspectOnly:imagesOnly||(!plan.folder&&!plan.execute),
       recheckOpening:!!(plan.folder&&plan.article&&!plan.execute&&!plan.firstBinding),
       initialInspect:!!(plan.firstBinding&&!plan.folder&&!plan.execute&&plan.id&&plan.article&&sourceTitle),
       expectedTitle:sourceTitle,offerCode:alternate('A#'+plan.offerID)?'A#'+plan.offerID:null})
     out.product=info
-    const colors=sourceLines.filter(x=>/^颜色[：:]/.test(x)).flatMap(x=>x.slice(3).split(/[、,，]/)).map(x=>x.trim())
+    const scope=variantScope(sourceLines,info)
+    Object.assign(out,scope)
     if(missingArticle){
       check(alternate(info.code)&&titleMatches(info.title),'平台货号或标题与来源不符')
       out.supplierArticleMissing=true
-      out.specsMatch=colors.length>0&&JSON.stringify(Array.from(new Set(colors)).sort())===JSON.stringify(info.names.slice().sort())
-      if(plan.folder)check(out.specsMatch,'供应商未列货号且平台规格不完全一致，跳过绑定与编辑')
-    }
-    const split=colors.filter(n=>/[;；]/.test(n)&&!info.names.includes(n)&&info.names.includes(n.split(/[;；]/)[0]))
-    if(split.length){
-      out.possibleSplitSpecs=Array.from(new Set(split))
-      check(!plan.folder,'来源规格含分号且平台只保留前半段，跳过绑定与商品编辑')
     }
     if(!reuse)check(info.code && info.code===rows[0].code && rows[0].title.includes(info.title),'货号或标题与列表不符')
     const initial=plan.newList||plan.firstBinding
@@ -198,20 +222,33 @@ function run(argv){
     const sourceCode=plan.source.match(/(?:^|\n)\s*货号\s*[:：]\s*([^\n\r]+)/)
     check(sourceCode ? sourceCode[1].trim()===(plan.firstBinding?plan.article:(plan.supplierArticle||info.code)) : plan.source.includes(info.title),'档案缺少匹配的货号或商品标题')
     const mapped=Object.keys(plan.sku)
-    check(mapped.length&&Array.isArray(skippedSpecs)&&JSON.stringify(info.names.slice().sort())===
+    if(!imagesOnly)check(scope.abnormalSpecs.every(n=>skippedSpecs.includes(n)&&!mapped.includes(n)),'异常或分号截断的规格必须单独跳过')
+    if(missingArticle||scope.abnormalSourceSpecs.length)
+      check(scope.remainingSpecsMatch,'排除异常项后，来源和平台仍有无法解释的规格差异')
+    check(mapped.every(n=>scope.eligibleSpecs.includes(n)),'入选项含无法核实的规格')
+    check(imagesOnly||mapped.length&&Array.isArray(skippedSpecs)&&JSON.stringify(info.names.slice().sort())===
       JSON.stringify(mapped.concat(skippedSpecs).sort()),'规格必须逐一对应，至少保留一项有图规格')
     out.skippedSpecs=info.names.filter(n=>skippedSpecs.includes(n))
     out.plannedEnabledSpecs=info.names.filter(n=>mapped.includes(n))
     check(plan.main.length<=10,'超过千帆主图上限')
     out.sku=plan.sku
-    if(!plan.execute)return JSON.stringify(Object.assign(out,{ok:true,status:'checked'}))
-    if(info.needsImageSwitch){
+    if(imagesOnly){
+      const picks=sourceLines.filter(x=>x.startsWith('本次选款：')).map(x=>x.slice(5))
+      check(picks.length===1&&info.names.includes(picks[0])&&!scope.abnormalSpecs.includes(picks[0])&&
+        scope.remainingSpecsMatch&&info.enabledSpecs.length===0&&info.unverifiedSpecs.includes(picks[0])&&
+        info.code===plan.article&&info.title===sourceTitle,'仅填图要求选款明确、全下架且来源逐项核实')
+      const stamp=JSON.stringify([plan.id,plan.folder,plan.source,...[...plan.main,...plan.detail].map(f=>plan.names[f])])
+      act('imagesPlan',{stamp,execute:plan.execute})
+      out.enabledSpecs=[];out.selected=picks[0];out.skippedSpecs=info.names
+      if(!plan.execute)return JSON.stringify(Object.assign(out,{ok:true,status:'imagesChecked'}))
+    }else if(!plan.execute)return JSON.stringify(Object.assign(out,{ok:true,status:'checked'}))
+    if(!imagesOnly&&info.needsImageSwitch){
       out.current={group:'规格图',operation:'开启添加规格图'}
       act('showImages',{execute:true})
       info.skuImageCounts=wait(()=>act('imagesReady'),'未确认规格图上传区',45)
       out.completed.push(out.current);delete out.current
     }
-    check(info.names.every(n=>[0,1].includes(info.skuImageCounts[n])),'规格图片数量异常')
+    check(imagesOnly||info.names.every(n=>[0,1].includes(info.skuImageCounts[n])),'规格图片数量异常')
     function change(group,index,file,operation){
       out.current={group,index,file,operation}
       const name=file?plan.names[file]:''
@@ -238,6 +275,12 @@ function run(argv){
       const files=plan[group]
       for(let i=0;i<files.length;i++)change(group,i,files[i],i<info[group]?'替换':'添加')
       for(let i=info[group]-1;i>=files.length;i--)change(group,i,null,'删除')
+    }
+    if(imagesOnly){
+      act('clear');delay(.5)
+      const result=act('imagesVerify')
+      check(result.main===plan.main.length&&result.detail===plan.detail.length,'未确认商品图数量')
+      return JSON.stringify(Object.assign(out,result,{ok:true,status:'imagesReview',pricesAndStockUnchanged:true}))
     }
     for(const name of out.plannedEnabledSpecs)change(name,0,plan.sku[name],info.skuImageCounts[name]?'替换':'添加')
     act('clear');delay(.6)

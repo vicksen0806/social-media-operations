@@ -4,7 +4,7 @@ const vm=require('node:vm')
 const source=require('node:fs').readFileSync(require('node:path').join(__dirname,'..','product-driver.js'),'utf8')
 const a={id:'a'.repeat(24),code:'TX-8',title:'托特包'}
 const b={...a,id:'b'.repeat(24)}
-function inspect(plan,items,total=items.length){
+function inspect(plan,items,total=items.length,options={}){
   const calls=[]
   const tabs=Object.assign(()=>[],{lengthIgnored:0})
   const w={id:()=>1,name:()=>'Second Account — 店',tabs}
@@ -17,7 +17,7 @@ function inspect(plan,items,total=items.length){
     doJavaScript:code=>code.includes('const body=')?'ready':code.startsWith('document.body')?true:vm.runInNewContext(code,{visit(op,p){
       calls.push([op,p.id||p.article])
       if(op==='results')return {total,items}
-      if(op==='start')return {title:a.title,code:a.code,names:['红色']}
+      if(op==='start')return {title:a.title,code:a.code,names:['红色'],...options}
       return true
     }})}
   const run=vm.runInNewContext(source+'\nrun',{ObjC:{import(){},unwrap:v=>v},
@@ -39,6 +39,35 @@ test('a truncated source option is flagged before binding and never triggers a s
     assert.match(bind.result.error,/分号/)
     assert.deepEqual(bind.calls,calls)
   }
+})
+test('isolate split or intact material suffix, preserving exact normal names and missing article checks',()=>{
+  const row={...a,code:'A#1234'}
+  for(const separator of [';','；'])for(const extra of ['B','B'+separator+'足银',null]){
+    const raw='B'+separator+'足银'
+    const names=['红色','6','足银色'].concat(extra?[extra]:[])
+    const plan={id:a.id,article:row.code,offerID:'1234',firstBinding:true,
+      source:'托特包\n货号：A#1234\n供应商货号：原网页未列出\n颜色：红色、6、足银色、'+raw}
+    const run=(args,options={})=>inspect({...plan,...args},[row],1,{names,code:row.code,...options}).result
+    const info=run({})
+    assert.equal(info.remainingSpecsMatch,true)
+    assert.deepEqual(info.eligibleSpecs,['红色','6','足银色'])
+    assert.deepEqual(info.abnormalSourceSpecs,[raw])
+    assert.deepEqual(info.abnormalSpecs,extra?[extra]:[])
+    const bind={folder:'mock',main:['main-001.png'],sku:{'红色':'main-001.png','6':'main-001.png'},
+      skippedSpecs:['足银色',...info.abnormalSpecs]}
+    assert.equal(run(bind).status,'checked')
+    assert.equal(run(bind,{names:[...names,'其他']}).ok,false)
+    assert.equal(run(bind,{disabledSpecs:['6']}).ok,false)
+    assert.equal(run(bind,{unverifiedSpecs:['红色']}).ok,false)
+    if(extra)assert.equal(run({...bind,sku:{...bind.sku,[extra]:'main-001.png'},skippedSpecs:['足银色']}).ok,false)
+  }
+})
+test('no eligible rows remain when only a truncated option is valid',()=>{
+  const src='托特包\n颜色：基础、7、B;足银'
+  const info=inspect({id:a.id,article:a.code,source:src},[a],1,{names:['基础','B','7'],
+    disabledSpecs:['基础'],unverifiedSpecs:['7']}).result
+  assert.deepEqual(info.eligibleSpecs,[])
+  assert.deepEqual(info.excludedSpecs,['基础','B','7'])
 })
 test('ID is authoritative even among duplicate article numbers',()=>{
   const {result,calls}=inspect({id:a.id,article:a.code},[b,a])

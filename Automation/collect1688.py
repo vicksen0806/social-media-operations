@@ -233,6 +233,10 @@ def collect(url,root,source=None,read=None,originals=None):
     data['missing_colors']=[]
     data['thumbnail_only']=[]
     data['skipped_colors']=[]
+    # Keep source names and image provenance intact. A bare material name
+    # is not a malformed option. Other truncations need platform evidence.
+    data['abnormal_colors']=[name for name in data['colors']
+                             if re.search(r'[;；]\s*足银\s*[;；]?\s*$',name)]
     for color,urls in data['colors'].items():
         available=[u for u in urls if u in data['files']]
         if any('thumbnail' not in data['images'][u] for u in available): continue
@@ -244,6 +248,7 @@ def collect(url,root,source=None,read=None,originals=None):
     print('候选图片',len(seen),'参数',len(data['specs']),'配色',list(data['colors']),'缺图',data['missing_colors'])
     if data['thumbnail_only']: print('仅有规格缩略图',data['thumbnail_only'])
     if data['skipped_colors']: print('警告，以下规格缺少原图，跳过不上架',data['skipped_colors'])
+    if data['abnormal_colors']: print('异常规格，单独排除',data['abnormal_colors'])
     if data['skipped']:
         raise ValueError(f'素材不全，候选图片 {len(queue)} 张超过上限 {image_limit} 张，未建档')
     if not seen or not data['specs'] or len(data['skipped_colors'])==len(data['colors']):

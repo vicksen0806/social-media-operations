@@ -70,7 +70,8 @@
   const names=variants.map(a=>a[0])
   check(new Set(names).size===names.length && names.length>0,'规格不唯一或缺失')
   check(!names.some(n=>['main','detail'].includes(n)),'规格名称与图片组冲突')
-  const skipped=(op==='start'?p.skippedSpecs:window.__studioEdit?.skippedSpecs)||[]
+  const imagesOnly=p.imagesOnly===true
+  const skipped=(imagesOnly?[]:op==='start'?p.skippedSpecs:window.__studioEdit?.skippedSpecs)||[]
   check(Array.isArray(skipped)&&skipped.length<names.length&&new Set(skipped).size===skipped.length&&
     skipped.every(n=>names.includes(n)),'缺图规格不匹配或全部缺图')
   const enabled=names.filter(n=>!skipped.includes(n))
@@ -96,7 +97,7 @@
     const lock=target.closest('[aria-disabled="true"],.d-switch-disabled,.is-disabled,[disabled]')
     const locked=!!(input?.disabled||target.disabled||lock)
     check(text(value)===name||(locked&&!on&&!names.includes(text(value))),'规格列有未核实的操作')
-    check((op==='start'&&p.inspectOnly===true)||on===enabled.includes(name)||!locked,name+' 规格无法切换')
+    check(imagesOnly||(op==='start'&&p.inspectOnly===true)||on===enabled.includes(name)||!locked,name+' 规格无法切换')
     return {name,row,cell,target,on,locked,lock}
   })
   check(new Set(switches.map(s=>s.row)).size===names.length,'规格行重复')
@@ -195,10 +196,22 @@
     if(hidden)check(!imageSwitch().on,'规格图已开启但上传区未就绪')
     const data=snapshot()
     const previous=window.__studioEdit
+    const savedImages=window.__studioImages
+    const imagesVerified=!!(savedImages?.started&&savedImages.finished&&!imagesOnly&&p.reuse&&
+      p.initialInspect&&p.inspectOnly&&p.expectedTitle===title&&p.article===code&&
+      savedImages.fixed===fixed&&savedImages.names===JSON.stringify(names)&&
+      JSON.stringify(savedImages.expected)===JSON.stringify(data)&&
+      savedImages.thumbnails===JSON.stringify(thumbnails())&&desc.value===''&&!shelf.some(Boolean))
+    check(!savedImages?.started||imagesVerified,'已开始填写商品图，保留原页，禁止重放')
+    if(imagesOnly)check(p.inspectOnly&&previous&&!previous.started&&p.reuse&&code===p.article&&
+      p.expectedTitle===title&&!shelf.some(Boolean)&&previous.description===desc.value&&
+      JSON.stringify(previous.expected)===JSON.stringify(data),'仅填图必须是已核验的全下架原页')
     const resume=!!(p.reuse&&previous?.opening)
     const preserved=!!previous?.sizeChange
-    if(preserved){
-      check(p.reuse&&p.initialInspect&&p.inspectOnly&&!previous.started&&p.expectedTitle===title&&
+    if(imagesVerified){
+      check(previous&&!previous.started&&!resume,'原页状态冲突')
+    }else if(preserved){
+      check(p.reuse&&(p.initialInspect||imagesOnly)&&p.inspectOnly&&!previous.started&&p.expectedTitle===title&&
         code===p.article&&previous.names===JSON.stringify(names),'规格已调整，保留未提交原页')
     }else if(resume){
       // Only a preflight may reconcile an interrupted reveal, before any image operation.
@@ -221,22 +234,53 @@
     }else{
       check(p.row?.id===p.id && code && title && code===p.row.code && p.row.title.includes(title),'编辑页与搜索结果不一致')
     }
-    if(!preserved)window.__studioEdit={key:p.key,description:desc.value,fixed,shelf,names:JSON.stringify(names),expected:data,
+    if(imagesOnly){
+      const before=window.__studioImages
+      if(before)check(before.fixed===fixed&&before.names===JSON.stringify(names)&&before.thumbnails===JSON.stringify(thumbnails())&&
+        before.description===desc.value&&JSON.stringify(before.expected)===JSON.stringify(data),'仅填图预检后页面已变化')
+      window.__studioImages={key:p.key,fixed,names:JSON.stringify(names),expected:data,description:desc.value,
+        thumbnails:JSON.stringify(thumbnails()),shelf,stamp:before?.stamp}
+    }else if(!preserved&&!imagesVerified)window.__studioEdit={key:p.key,description:desc.value,fixed,shelf,names:JSON.stringify(names),expected:data,
       skippedSpecs:skipped,thumbnails:hidden?JSON.stringify(thumbnails()):null}
     const blocked=switches.filter(s=>s.locked)
     const first=blocked[0]
-    const disabledInfo=!p.inspectOnly?{}:{
+    const mismatchedDimensions=/尺寸|尺码/.test(header)?switches.filter(s=>{
+      const size=all('td',s.row)[1]
+      return size&&/^足银\s*[;；](?:\s*启用)?$/.test(text(size))
+    }).map(s=>s.name):[]
+    const disabledInfo={
       dimensions:all('.goods-variants .variant-info').filter(visible).map(e=>text(e).split('\n')[0]),
-      disabledSpecs:blocked.map(s=>s.name),unverifiedSpecs:unverified,preservedChanges:preserved,
+      disabledSpecs:blocked.map(s=>s.name),unverifiedSpecs:unverified,mismatchedDimensions,preservedChanges:preserved,imagesVerified,
       firstDisabled:first?{name:first.name,cells:all('td',first.row).slice(0,2).map(c=>text(c).slice(0,64))}:null}
     return {title,code,names,...disabledInfo,enabledSpecs:names.filter((_,i)=>shelf[i]),main:data.main.length,detail:data.detail.length,
       description:desc.value.length,needsImageSwitch:hidden,reconciledImageSwitch:resume,skuImageCounts:sizes(data),
       rowImageCounts:Object.fromEntries(thumbnails().map((images,i)=>[names[i],images.filter(Boolean).length||null]))}
   }
-  const state=window.__studioEdit
+  const state=imagesOnly?window.__studioImages:window.__studioEdit
   const revealing=op==='imagesReady'&&state?.opening
   check(state?.key===p.key && (revealing?revealedTableMatches(state.fixed):fixed===state.fixed) && JSON.stringify(names)===state.names,'页面、规格或价格库存发生变化')
   const same=()=>JSON.stringify(snapshot())===JSON.stringify(state.expected)
+  if(imagesOnly){
+    check(!shelf.some(Boolean)&&state.thumbnails===JSON.stringify(thumbnails()),'商品规格或缩略图发生变化')
+    if(op==='imagesPlan'){
+      check(!state.started&&same()&&p.stamp&&state.description===desc.value,'仅填图核对失败')
+      if(p.execute){
+        check(state.stamp===p.stamp,'须先预检同一套商品图')
+        state.started=true
+      }else state.stamp=p.stamp
+      return true
+    }
+    check(state.started&&!state.finished&&['begin','menu','local','reuse','chunk','upload','accept','done','clear','imagesVerify'].includes(op)&&
+      (op!=='begin'||['main','detail'].includes(p.group)),'仅填图禁止规格操作')
+    if(op==='imagesVerify'){
+      check(same()&&desc.value===''&&field('详情页描述').innerText.includes('0/500')&&
+        !all('.material-space-drawer,.material-upload-drawer,[role="dialog"],.d-modal').some(visible),'商品图或描述未核实')
+      state.finished=true
+      field('商品主图').scrollIntoView({block:'center'})
+      return {main:read('main').length,detail:read('detail').length,description:'',enabledSpecs:[]}
+    }
+    check(desc.value===state.description,'详情描述出现未预期修改')
+  }
   if(op==='shelfRead'){
     check(same()&&state.pendingShelf===p.index&&names[p.index]===p.name,'待确认规格变化')
     check(shelf.every((on,i)=>i===p.index||on===state.shelf[i]),'其他规格开关发生变化')
@@ -269,7 +313,7 @@
     delete state.opening
     return sizes(data)
   }
-  check(!hidden&&!state.opening,'规格图上传区域未就绪')
+  check((imagesOnly||!hidden)&&!state.opening,'规格图上传区域未就绪')
   if(op==='shelfOn'||op==='shelfOff'){
     check(same()&&state.started&&desc.value===''&&names[p.index]===p.name,'无法核对规格或图片')
     const item=switches[p.index]

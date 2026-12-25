@@ -61,7 +61,13 @@
 
 仅最后一条加 --execute 后才操作图片和描述。成功返回 status=review、submitted=false，停在原编辑页面。不提供提交商品命令。发生错误时查看 current 和 completed，先核对编辑页，避免重复上传。不要刷新待审页面。图片会进入千帆图片空间。多规格维度、空规格图、追加图片等需另行实测。
 
-从 0.1.28 起，`launch info` 返回 `verifySkuID=true`。核对商品时区分行号、纯数字规格和禁用行的「启用」文字。只读回执在 product 中列出 disabledSpecs 和 unverifiedSpecs。入选项缺少唯一规格 ID 时禁止绑定和换图。来源颜色含分号且平台只保留前半段时，回执列出 possibleSplitSpecs，跳过商品编辑。工具不会删除尺寸、代填价格库存或确认删除提示。
+### AI 上新脚本
+
+0.1.29 支持逐项排除异常规格。先用 `./media launch product inspect --project "$PROJECT"` 核对原始名称、平台名称、规格 ID 和状态。来源末尾混入「;足银」或分号后被截断时，核对 abnormalSourceSpecs、abnormalSpecs 和 remainingSpecsMatch。把实际平台上的异常、缺图、禁用或无有效 ID 的行逐项传给 bind 的 --skip-sku。仅给已核对的正常款传 --sku。不会删除尺寸、代填价格库存或确认删除提示。
+
+有 1688 来源的新品可在 launch archive 预览、归档和复验时加 --pending-note。先核实图片和原件，执行 launch product fill 后仅按成功回执 noteSpecs 撰写笔记。补齐 note.txt 后用普通模式复验并填稿。已有笔记可用 `./media launch verify-note "$PROJECT"` 只读核对标题、正文、话题、图片张数和 AI 声明，图片顺序另核。
+
+只有指定单款、缺规格 ID、未绑定且全部下架的原编辑页，才可预检 `./media launch product images --project "$PROJECT" --id "$ID"`，再加 --execute 一次。仅换主图和详情图及清空旧描述，保留规格不动。imagesReview 仅供审图，不生成可售规格或笔记依据。用原 ID 和项目再次 inspect 可只读复核 imagesVerified。不要重放。
 
 ### 图形界面
 

@@ -74,6 +74,8 @@ def add_materials(data, directory):
         details = json.loads(manifest.read_text(encoding='utf-8'))
         if 'skipped_colors' in details:
             data['skippedColors'] = details['skipped_colors']
+        if 'abnormal_colors' in details:
+            data['abnormalColors'] = details['abnormal_colors']
 
 
 def main():
@@ -81,6 +83,11 @@ def main():
         raise ValueError('请从应用 launch 入口调用')
     exe, channel, version = resolve(sys.argv[1])
     meta = dict(channel=channel, version=version, executable=str(exe))
+    if sys.argv[2:3] == ['verify-note']:
+        import verify_note
+        result = verify_note.run(sys.argv[3:])
+        print(json.dumps(dict(result, **meta), ensure_ascii=False))
+        return 0 if result.get('ok') else 1
     if sys.argv[2:3] == ['archive']:
         import archive
         archive.run(sys.argv[3:])
@@ -130,14 +137,15 @@ def main():
     if args.command == 'info':
         if len(sys.argv) != 3:
             parser.error('info 不接受额外参数')
-        print(json.dumps(dict(meta, ok=True, stockSubmitOnly=True, skipMissingSku=True, verifySkuID=True)))
+        print(json.dumps(dict(meta, ok=True, stockSubmitOnly=True, skipMissingSku=True, verifySkuID=True,
+                              isolateAbnormalSpecs=True, pendingNote=True, productImagesOnly=True)))
         return 0
     if not args.source or args.source.startswith('--'):
         parser.error('缺少链接、项目路径或商品操作')
     cmd = [str(exe), '--cli', args.command, args.source]
     if args.command == 'product':
-        if args.submit or args.target or args.source not in ('inspect', 'bind', 'fill', 'return'):
-            parser.error('商品仅可 inspect、bind、fill 或 return，不支持提交及内容分发')
+        if args.submit or args.target or args.source not in ('inspect', 'bind', 'fill', 'return', 'images'):
+            parser.error('商品仅可 inspect、bind、fill、images 或 return，不支持提交及内容分发')
         if args.id is not None:
             if not re.fullmatch(r'[A-Fa-f0-9]{24}', args.id):
                 parser.error('请使用千帆商品 ID')
@@ -147,6 +155,11 @@ def main():
             if not args.id or not args.review_token or args.project is not None or args.sku or args.execute:
                 parser.error('return 仅接受 --id 和 --review-token')
             cmd.extend(['--review-token', args.review_token])
+        elif args.source == 'images':
+            if (not args.id or not args.project or not Path(args.project).is_absolute() or args.sku
+                    or os.path.lexists(Path(args.project)/'product.json')):
+                parser.error('仅填商品图须指定千帆 ID 和未绑定项目，不接受规格操作')
+            cmd.extend(['--project',args.project])
         elif args.source == 'inspect':
             if args.execute or args.sku:
                 parser.error('inspect 仅读取商品，不支持 --execute 或 --sku')
@@ -211,6 +224,24 @@ def main():
         cmd.append('--execute')
     run, data = invoke(cmd, args.project if args.wait_new else None)
     data.update(meta)
+    data.pop('noteSpecs', None)
+    if data.get('ok') and args.command == 'product' and args.source == 'images':
+        product = data.get('product')
+        product = product if isinstance(product, dict) else {}
+        selected = data.get('selected')
+        if (data.get('status') != ('imagesReview' if args.execute else 'imagesChecked')
+                or data.get('submitted') is not False or data.get('id') != args.id
+                or data.get('reusedEditor') is not True or data.get('enabledSpecs') != []
+                or not selected or data.get('remainingSpecsMatch') is not True
+                or product.get('enabledSpecs') != [] or data.get('plannedEnabledSpecs') != []
+                or not isinstance(product.get('names'), list) or product['names'] != data.get('skippedSpecs')
+                or selected not in product['names'] or not isinstance(product.get('unverifiedSpecs'), list)
+                or selected not in product['unverifiedSpecs'] or not isinstance(data.get('abnormalSpecs'), list)
+                or selected in data['abnormalSpecs']
+                or (args.execute and (data.get('pricesAndStockUnchanged') is not True
+                    or data.get('description') != '' or any(type(data.get(k)) is not int or data[k] < 1
+                                                            for k in ('main', 'detail'))))):
+            data.update(ok=False, status='stopped', error='商品图回执异常，请保留原页')
     if data.get('ok') and args.command == 'product' and args.source == 'return':
         if data.get('id') != args.id or data.get('status') != 'returned' or data.get('submitted') is not False:
             data.update(ok=False, status='stopped', error='未核实原千帆待审页')
@@ -230,16 +261,27 @@ def main():
         if requested and (data.get('aiDeclarationTargets') != requested or (args.execute and confirmed != requested)):
             data.update(ok=False, status='review', error='小红书 AI 声明未核实，请保留原稿，不自动重填')
     if data.get('ok') and args.command == 'product' and args.source == 'fill' and args.execute:
-        specs = data.get('product', {}).get('names', [])
+        product = data.get('product')
+        product = product if isinstance(product, dict) else {}
+        specs = product.get('names', [])
         skipped = data.get('skippedSpecs', [])
+        exclusions = [product.get(k) for k in ('disabledSpecs','unverifiedSpecs','mismatchedDimensions')]
+        exclusions.extend([data.get('abnormalSpecs'),data.get('excludedSpecs')])
         if (not isinstance(specs, list) or not isinstance(skipped, list)
                 or not all(isinstance(name, str) and name for name in specs + skipped)
                 or len(set(specs)) != len(specs) or len(set(skipped)) != len(skipped)
                 or not set(skipped) < set(specs)
                 or data.get('enabledSpecs') != [name for name in specs if name not in skipped]
+                or data.get('plannedEnabledSpecs') != data['enabledSpecs']
+                or not isinstance(data.get('sku'), dict) or set(data['sku']) != set(data['enabledSpecs'])
+                or not isinstance(data.get('eligibleSpecs'), list)
+                or any(n not in data['eligibleSpecs'] for n in data['enabledSpecs'])
+                or any(not isinstance(group,list) or any(n not in skipped for n in group) for group in exclusions)
                 or not data.get('reviewToken') or data.get('submitted') is not False
                 or data.get('status') != 'review' or data.get('pricesAndStockUnchanged') is not True):
             data.update(ok=False, status='stopped', error='未确认有图规格开启、跳过规格关闭且商品未提交')
+        elif run.returncode == 0:
+            data['noteSpecs'] = list(data['enabledSpecs'])
     if args.command == 'stock' and args.execute and not args.submit_only and data.get('archive'):
         source = Path(data['archive'])
         try:

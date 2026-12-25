@@ -67,6 +67,20 @@ class ArchiveCLI(unittest.TestCase):
     def folders(self):
         return sorted(p for p in self.root.iterdir() if p.is_dir() and not p.name.startswith('.'))
 
+    def test_pending_note_never_counts_as_a_complete_project(self):
+        self.archive('--pending-note',success=False)
+        (self.stage/'note.txt').unlink()
+        self.archive('--commit',success=False)
+        self.archive('--pending-note','--commit')
+        target,=self.folders()
+        self.assertFalse((target/'note.txt').exists())
+        self.archive('--pending-note','--verify',target.name)
+        self.archive('--verify',target.name,success=False)
+        for folder in (self.stage,target):
+            (folder/'note.txt').write_text('标题\n按实录规格\n正文\n只介绍入选款\n')
+        self.archive('--verify',target.name)
+        self.archive('--verify',target.name,'--pending-note',success=False)
+
     def reusable(self, output, folder):
         self.assertIn('复用', output)
         self.assertIn(str(folder), output)

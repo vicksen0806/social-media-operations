@@ -104,13 +104,18 @@ def check_binding(folder, images):
     require(data['sha256'] == {name: value.hex() for name, value in images.items()},
             'product.json 与当前主图、详情图的文件名或 SHA-256 不符')
 
-def check(stage, main, details, legacy=False, verify_binding=False):
+def check(stage, main, details, legacy=False, verify_binding=False, pending_note=False):
     files = {f.name:f for f in stage.iterdir() if f.name!='.DS_Store'}
     require(all(not f.is_symlink() and f.is_file() and f.stat().st_size for f in files.values()), '禁止子目录、空文件或链接')
-    require('note.txt' in files, '缺 note.txt')
-    lines=[s.strip() for s in files['note.txt'].read_text(encoding='utf-8-sig').splitlines() if s.strip()]
-    require(len(lines)>=4 and lines[0]=='标题' and lines[2]=='正文','缺标题或正文')
-    used={'note.txt'}
+    used=set()
+    if pending_note:
+        require('note.txt' not in files and 'source-specs-001.txt' in files and offer_id(stage),
+                '待写稿只限有 1688 来源且尚无笔记的商品')
+    else:
+        require('note.txt' in files, '缺 note.txt')
+        lines=[s.strip() for s in files['note.txt'].read_text(encoding='utf-8-sig').splitlines() if s.strip()]
+        require(len(lines)>=4 and lines[0]=='标题' and lines[2]=='正文','缺标题或正文')
+        used.add('note.txt')
     images={}
     seen=set()
     for group,count in [('main',main),('detail',details)]:
@@ -206,7 +211,10 @@ def run(argv=None):
     modes.add_argument('--verify')
     modes.add_argument('--source',nargs=2,metavar=('ROLE','FILE'))
     p.add_argument('--legacy-links',action='store_true')
+    p.add_argument('--pending-note',action='store_true',help='先核对商品素材，千帆录入后再撰写并完整核验笔记')
     a = p.parse_args(argv)
+    require(not a.pending_note or (not a.legacy_links and a.lookup is None and not a.source),
+            '待写稿只可用于商品预览、归档和核验')
     require(not a.legacy_links or a.verify, '仅核验旧档可用来源链接')
     if a.lookup is None:
         require(a.category and a.stage, '缺少品类或 --stage')
@@ -231,7 +239,7 @@ def run(argv=None):
             require(oid and oid == a.offer_id, '暂存来源与指定的 1688 商品 ID 不一致或缺少链接')
         if oid and not a.verify and find_existing(root, oid):
             return
-        files = check(stage, a.main, a.details, a.legacy_links, verify_binding=bool(a.verify))
+        files = check(stage, a.main, a.details, a.legacy_links, verify_binding=bool(a.verify), pending_note=a.pending_note)
         if a.verify:
             require(re.fullmatch(r'[0-9]{2}(?:0[1-9]|1[0-2])-'+a.category+r'-(?!000)[0-9]{3}', a.verify), '编号错误')
             target = root / a.verify
@@ -249,12 +257,13 @@ def run(argv=None):
                 pending.mkdir()
                 for rel in files:
                     shutil.copyfile(stage/rel, pending/rel)
-                require(offer_id(pending) == oid and files == check(pending,a.main,a.details),
+                require(offer_id(pending) == oid and files == check(pending,a.main,a.details,pending_note=a.pending_note),
                         '暂存内容发生变化，未归档')
                 require(not target.exists() and not target.is_symlink(), '目标已被占用，请重新预览')
                 pending.rename(target)
         require(target.is_dir() and not target.is_symlink(), '目标无效')
-        require(files == check(target, a.main, a.details, a.legacy_links, verify_binding=True), '文件校验失败')
+        require(files == check(target, a.main, a.details, a.legacy_links, verify_binding=True,pending_note=a.pending_note), '文件校验失败')
+        if a.pending_note: print('商品素材已核对，待写稿，尚不可分发')
         if (target/'product.json').is_file():
             print('已单独核对 product.json、来源、规格映射和全部成图摘要')
         print('已核对', len(files), '个文件', target)

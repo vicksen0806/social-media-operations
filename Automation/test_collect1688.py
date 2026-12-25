@@ -19,6 +19,16 @@ def read(u):
     return png(1 if u.endswith('a.png') else 2)
 
 class Intake(unittest.TestCase):
+    def test_material_suffix_keeps_raw_names_and_separates_missing_images(self):
+        for sep in (';', '；'):
+            raw='测试款'+sep+'足银'
+            page=PAGE.replace('蓝',raw).replace('黑','足银色')
+            with tempfile.TemporaryDirectory() as root:
+                out=collect(URL,root,read=lambda u:page.encode() if '1688.com' in u else read(u))
+                data=json.loads((out/'manifest.json').read_text())
+                self.assertEqual(data['abnormal_colors'],[raw])
+                self.assertEqual(data['skipped_colors'],[])
+                self.assertEqual(list(data['colors']),[raw,'足银色'])
     def test_collect(self):
         with tempfile.TemporaryDirectory() as root:
             out=collect(URL,root,read=read)

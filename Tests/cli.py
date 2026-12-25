@@ -75,6 +75,10 @@ def main(tool):
         missing.write_bytes(image)
         check(False, *base, *dy)
         missing.unlink()
+        specs = project / "source-specs-001.txt"
+        note.rename(specs)
+        check(False, *base, *xhs)
+        specs.rename(note)
         note.write_text("正文：没有标题", encoding="utf-8")
         check(False, *base, *xhs)
         check(False, "distribute", project / "missing", *xhs)

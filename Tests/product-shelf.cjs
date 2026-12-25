@@ -41,6 +41,36 @@ function fixture(hidden=false,namesOverride=names) {
   function start(){call('start');window.__studioEdit.started=true}
   return {rows,document,window,call,start,control,show:()=>lists.forEach(l=>l.push(group))}
 }
+test('product-only images require the same preflight, never touch SKU controls and cannot replay',()=>{
+  const f=fixture(true)
+  for(const row of f.rows){row.cell.innerText='下架';row.toggle.disabled=true}
+  f.call('start',0,{inspectOnly:true})
+  const original=f.window.__studioEdit
+  original.sizeChange={}
+  const images=(op,p={})=>f.call(op,0,{imagesOnly:true,inspectOnly:true,reuse:true,article:'T1',expectedTitle:'包',...p})
+  images('start')
+  assert.throws(()=>images('imagesPlan',{stamp:'batch',execute:true}))
+  images('imagesPlan',{stamp:'batch'})
+  assert.throws(()=>images('begin',{group:'main'}))
+  images('start')
+  assert.throws(()=>images('imagesPlan',{stamp:'other',execute:true}))
+  images('imagesPlan',{stamp:'batch',execute:true})
+  for(const op of ['showImages','shelfOn','shelfOff','seal','start'])assert.throws(()=>images(op))
+  assert.throws(()=>images('begin',{group:names[0]}))
+  f.rows[1].price.value='94'
+  assert.throws(()=>images('imagesVerify'))
+  f.rows[1].price.value='93'
+  assert.deepEqual([...images('imagesVerify').enabledSpecs],[])
+  const inspect={imagesOnly:false,initialInspect:true}
+  assert.equal(images('start',inspect).imagesVerified,true)
+  assert.throws(()=>images('start'))
+  assert.throws(()=>images('start',{...inspect,expectedTitle:'其他'}))
+  f.rows[0].stock.value='901'
+  assert.throws(()=>images('start',inspect))
+  assert.equal(original,f.window.__studioEdit)
+  assert.equal(f.control.clicks,0)
+  assert.ok(f.rows.every(r=>r.toggle.clicks===0))
+})
 test('unverified SKU identities are reported and never enabled or bound',()=>{
   const f=fixture(true,['主款','B','8'])
   const opts={requireSkuID:true}
