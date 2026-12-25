@@ -4,7 +4,15 @@
   const host=document.querySelector('#description .html-description')
   const scope=host?.shadowRoot||host
   const detail=scope?.querySelector('#detail')||scope
-  const images=Array.from(detail?.querySelectorAll('img')||[])
+  // A transparent image map can sit over a real image. Keep source indices
+  // until the clone is built so removing the map never shifts another URL.
+  const nodes=Array.from(detail?.querySelectorAll('img')||[])
+  const mappedPixel=img=>img.complete && img.naturalWidth===1 && img.naturalHeight===1 &&
+    /^https:\/\/cbu\d+\.alicdn\.com\/img\/ibank\//.test(img.currentSrc||img.src) &&
+    !!img.getAttribute?.('usemap') &&
+    !['srcset','data-origin','data-original','data-lazyload-src','data-src'].some(k=>img.getAttribute(k))
+  const overlays=new Set(nodes.filter(mappedPixel))
+  const images=nodes.filter(img=>!overlays.has(img))
   const urls=images.map(img=>img.currentSrc||img.src)
   const signature=JSON.stringify(urls)
   // Only the in-page section counts. The sticky navigation repeats its title.
@@ -16,7 +24,8 @@
   const limit=rect?.height>0 && rect.top>=end-3 ? rect.bottom : end
   const boundary=Math.round(scrollY+limit)
   const reached=limit<=innerHeight+3
-  const loaded=images.length>0 && images.every((img,i)=>img.complete && img.naturalWidth>1 && img.naturalHeight>1 && /^https:\/\//.test(urls[i]))
+  const bad=images.findIndex((img,i)=>!img.complete || !(img.naturalWidth>1 && img.naturalHeight>1) || !/^https:\/\//.test(urls[i]))
+  const loaded=images.length>0 && bad<0
   if(!window[key]){
     window[key]={stable:0,retries:0}
     window.scrollTo({top:0,behavior:'instant'})
@@ -33,7 +42,15 @@
       state.stable=0
       images.forEach(img=>{img.loading='eager'})
       if(++state.retries===12) window.scrollTo({top:0,behavior:'instant'})
-      if(state.retries>60) return '商品详情图未加载完整，请检查网页后重试'
+      if(state.retries>60){
+        const error='商品详情图未加载完整'
+        if(!images.length) return error+'：'+(host?'详情区未识别到图片':'未找到图文容器')
+        const img=images[bad]
+        const src=String(urls[bad]||'').split(/[?#]/)[0]
+        const kind=!img.complete?'加载中':!src.startsWith('https://')?'非 HTTPS':'尺寸异常'
+        const attrs=Array.from(img.attributes||[],a=>a.name).join(',')
+        return error+'：第'+(bad+1)+'/'+images.length+'张 '+kind+' '+img.naturalWidth+'×'+img.naturalHeight+' '+src.slice(0,65)+' '+attrs.slice(0,50)
+      }
       return 'wait'
     }
     state.stable=state.boundary===boundary && state.signature===signature ? state.stable+1 : 0
@@ -48,8 +65,12 @@
   block.className='html-description'
   block.style.cssText='display:block;width:100%;overflow:visible;height:auto'
   const copy=detail.cloneNode(true)
+  const cloned=Array.from(copy.querySelectorAll('img'))
+  if(cloned.length!==nodes.length) return '详情图数量变化，未保存'
+  cloned.forEach((img,i)=>{if(overlays.has(nodes[i])) img.remove()})
   copy.querySelectorAll('style,script,source').forEach(el=>el.remove())
   copy.querySelectorAll('*').forEach(el=>{el.style.maxWidth='100%'})
+  if(copy.querySelectorAll('img').length!==urls.length) return '详情图数量变化，未保存'
   copy.querySelectorAll('img').forEach((img,i)=>{
     img.removeAttribute('srcset')
     img.src=urls[i]

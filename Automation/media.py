@@ -21,17 +21,20 @@ def resolve(tool):
         raise ValueError('需要应用内 Tool 的绝对路径')
     app = exe.parents[2]
     info = plistlib.loads((app / 'Contents/Info.plist').read_bytes())
-    trial = info.get('StudioBetaNumber') is not None
+    number = info.get('StudioBetaNumber')
+    trial = number is not None
+    if trial and (not isinstance(number, str) or not re.fullmatch(r'[1-9][0-9]*', number)):
+        raise ValueError('试用版编号异常')
     version = info.get('CFBundleShortVersionString', '')
     if (app.is_symlink() or exe.is_symlink() or not exe.is_file() or not os.access(exe, os.X_OK)
             or info.get('CFBundleExecutable') != 'Tool'
             or info.get('StudioPrivateTool') != 'media'
-            or info.get('CFBundleIdentifier') != 'local.studio.private.media' + ('.beta.1' if trial else '')
+            or info.get('CFBundleIdentifier') != 'local.studio.private.media' + ('.beta.' + number if trial else '')
             or not isinstance(info.get('StudioCLIVersion'), int) or info['StudioCLIVersion'] < 8
             or not isinstance(version, str) or not re.fullmatch(r'\d+(?:\.\d+)+', version)
-            or (trial and (info['StudioBetaNumber'] != '1' or version != '0.1.25'))):
+            or tuple(map(int, version.split('.'))) < (0, 1, 26)):
         raise ValueError('应用身份、版本或入口异常，停止调用')
-    return exe, 'beta1' if trial else 'release', version
+    return exe, 'beta' + number if trial else 'release', version
 
 
 def invoke(cmd, pending_project=None):
@@ -85,6 +88,7 @@ def main():
     parser.add_argument('--execute', action='store_true')
     parser.add_argument('--replace', action='store_true')
     parser.add_argument('--submit', action='store_true')
+    parser.add_argument('--submit-only', action='store_true')
     parser.add_argument('--target', action='append', default=[])
     parser.add_argument('--id')
     parser.add_argument('--article')
@@ -92,11 +96,13 @@ def main():
     parser.add_argument('--sku', action='append', default=[])
     parser.add_argument('--review-token')
     args = parser.parse_args(sys.argv[2:])
+    if args.submit_only and (args.command != 'stock' or args.submit):
+        parser.error('--submit-only 仅限 stock，不能与 --submit 同用')
     if args.review_token is not None and (args.command, args.source) != ('product', 'return'):
         parser.error('--review-token 仅用于返回原千帆编辑页')
     if args.wait_new and not (args.command == 'product' and args.source == 'inspect' and args.project):
         parser.error('--wait-new 仅限新品 product inspect --project')
-    for flag in ('--id', '--article', '--project', '--replace', '--execute', '--submit', '--wait-new', '--review-token'):
+    for flag in ('--id', '--article', '--project', '--replace', '--execute', '--submit', '--submit-only', '--wait-new', '--review-token'):
         if sum(arg.split('=', 1)[0] == flag for arg in sys.argv[2:]) > 1:
             parser.error('不允许重复指定 ' + flag)
     if args.article is not None and (args.command != 'product' or args.source != 'inspect'):
@@ -108,7 +114,7 @@ def main():
     if args.command == 'info':
         if len(sys.argv) != 3:
             parser.error('info 不接受额外参数')
-        print(json.dumps(dict(meta, ok=True)))
+        print(json.dumps(dict(meta, ok=True, stockSubmitOnly=True)))
         return 0
     if not args.source or args.source.startswith('--'):
         parser.error('缺少链接、项目路径或商品操作')
@@ -160,7 +166,7 @@ def main():
         oid = offer(args.source)
         if args.target:
             parser.error('铺货仅支持固定店铺')
-        if args.submit:
+        if args.submit or args.submit_only:
             from archive import archive_lock, find_existing
             from contextlib import redirect_stdout
             with archive_lock(ROOT, False), redirect_stdout(sys.stderr):
@@ -169,7 +175,7 @@ def main():
                 print(json.dumps(dict(meta, ok=True, status='reused', submitted=False,
                                       offerID=oid, project=str(project)), ensure_ascii=False))
                 return 0
-            cmd.append('--submit')
+            cmd.append('--submit-only' if args.submit_only else '--submit')
     else:
         if args.submit or not args.target:
             parser.error('分发需指定 --target，不可加 --submit')
@@ -185,8 +191,12 @@ def main():
         if data.get('id') != args.id or data.get('status') != 'returned' or data.get('submitted') is not False:
             data.update(ok=False, status='stopped', error='未核实原千帆待审页')
     if data.get('ok') and args.command == 'stock':
-        expected = ('submitted' if args.submit else 'archived') if args.execute else 'checked'
-        if (data.get('status') != expected or data.get('offerID') != oid or data.get('store') != 'STATIQ的店'
+        expected = ('submitted' if (args.submit or args.submit_only) else 'archived') if args.execute else 'checked'
+        action = 'submit-only' if args.submit_only else ('submit' if args.submit else 'archive')
+        wrong_mode = (data.get('action') != action or data.get('archiveRequested') is not (not args.submit_only)
+                      or data.get('submitted') is not (args.execute and action != 'archive')
+                      or ((args.submit_only or not args.execute) and ('archive' in data or 'materials' in data)))
+        if (wrong_mode or data.get('status') != expected or data.get('offerID') != oid or data.get('store') != 'STATIQ的店'
                 or data.get('profile') != 'second' or data.get('execute') is not args.execute):
             data.update(ok=False, status='unknown', retry=False, error='铺货回执异常，请勿重试')
     if data.get('ok') and args.command == 'distribute':
@@ -200,7 +210,7 @@ def main():
         if (not specs or not data.get('reviewToken') or data.get('enabledSpecs') != specs or data.get('submitted') is not False
                 or data.get('status') != 'review' or data.get('pricesAndStockUnchanged') is not True):
             data.update(ok=False, status='stopped', error='未确认全部规格已在编辑页开启且商品未提交')
-    if args.command == 'stock' and args.execute and data.get('archive'):
+    if args.command == 'stock' and args.execute and not args.submit_only and data.get('archive'):
         source = Path(data['archive'])
         try:
             if (data.get('offerID') != oid or source.parent != HOME / 'Downloads'
@@ -212,7 +222,7 @@ def main():
                 data['materials'] = str(collect(args.source, tempfile.gettempdir(), source, originals=source.parent))
         except (OSError, ValueError, RecursionError, plistlib.InvalidFileException) as error:
             data.update(ok=False, materialError=str(error))
-    elif args.command == 'stock' and args.execute and data.get('ok'):
+    elif args.command == 'stock' and args.execute and not args.submit_only and data.get('ok'):
         data.update(ok=False, materialError='无归档回执')
     print(json.dumps(data, ensure_ascii=False))
     return run.returncode or (0 if data.get('ok') else 1)

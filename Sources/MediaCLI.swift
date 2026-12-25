@@ -4,13 +4,13 @@ import AppKit
     static let usage = """
     media launch info | archive | collect | stock | product | distribute
     media launch product return --id ID --review-token TOKEN
-    media stock URL [--submit] [--execute]
+    media stock URL [--submit | --submit-only] [--execute]
     media product inspect [--id ID | --article CODE | --project DIR]
     media product bind --project DIR --id ID --sku NAME=main-001.png [--sku ...] [--replace]
     media product fill --project DIR [--execute]
     media product fill --id ID --project DIR --sku NAME=main-001.png [--sku ...] [--execute]
     media distribute DIR --target PLATFORM:first|second [--target ...] [--declare-ai] [--execute]
-    默认仅预检。stock 加 --execute 保存归档，再加 --submit 才向小红书 STATIQ的店铺货。
+    默认仅预检。stock 加 --execute 保存归档，再加 --submit 才向小红书 STATIQ的店铺货。--submit-only 仅铺货，跳过网页归档。
     distribute 加 --execute 在 Safari 填稿，手动发布。平台见 platforms。--declare-ai 仅用于小红书的「笔记含AI合成内容」。
     """
     static func log(_ text: String) {
@@ -45,7 +45,7 @@ import AppKit
                               ["first","second"].contains(pair[1]), !targets.contains(where: { $0.0 == target })
                         else { throw DistributionError.message("无效或重复的目标 " + target) }
                         targets.append((target, platform, pair[1] == "first" ? .first : .second))
-                    } else if !(flag == "--execute" || (stock && flag == "--submit") || (!stock && flag == "--declare-ai")) || !flags.insert(flag).inserted {
+                    } else if !(flag == "--execute" || (stock && (flag == "--submit" || flag == "--submit-only")) || (!stock && flag == "--declare-ai")) || !flags.insert(flag).inserted {
                         throw DistributionError.message(usage)
                     }
                 }
@@ -63,9 +63,13 @@ import AppKit
                 if stock {
                     let link = args[1].trimmingCharacters(in: .whitespacesAndNewlines)
                     guard let id = Stock.offer(link) else { throw DistributionError.message("请输入完整 1688 HTTPS 商品链接") }
-                    let submit = flags.contains("--submit")
+                    let direct = flags.contains("--submit-only")
+                    guard !(direct && flags.contains("--submit")) else { throw DistributionError.message(usage) }
+                    let submit = direct || flags.contains("--submit")
+                    output["archiveRequested"] = !direct
+                    if !execute { output["submitted"] = false }
                     output["offerID"] = id
-                    output["action"] = submit ? "submit" : "archive"
+                    output["action"] = direct ? "submit-only" : (submit ? "submit" : "archive")
                     output["store"] = "STATIQ的店"
                     output["profile"] = "second"
                     let key = Stock.key(id)
@@ -74,11 +78,12 @@ import AppKit
                     let receipt = records.appendingPathComponent(id)
                     if submit && (FileManager.default.fileExists(atPath: receipt.path) ||
                         UserDefaults.standard.bool(forKey: key) ||
-                        UserDefaults(suiteName: "local.studio.private.media")?.bool(forKey: key) == true) {
+                        (Bundle.main.bundleIdentifier != "local.studio.private.media" &&
+                         UserDefaults(suiteName: "local.studio.private.media")?.bool(forKey: key) == true)) {
                         throw DistributionError.message("已有提交记录，请先在 1688 核查，CLI 不重复提交。")
                     }
                     if execute {
-                        let result = try await Stock.run(link, id: id, only: !submit, progress: { log($0) },
+                        let result = try await Stock.run(link, id: id, only: !submit, direct: direct, progress: { log($0) },
                             saved: { file, count in
                                 output["archive"] = file.path
                                 output["images"] = count
@@ -89,6 +94,7 @@ import AppKit
                             })
                         guard !submit || result == "success" else { throw DistributionError.message(result) }
                         output["status"] = submit ? "submitted" : "archived"
+                        output["submitted"] = submit
                     }
                 } else {
                     guard !targets.isEmpty else { throw DistributionError.message(usage) }

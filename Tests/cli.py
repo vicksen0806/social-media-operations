@@ -20,12 +20,13 @@ def png():
 
 def main(tool):
     count = 0
+    command = [tool, "--cli"] if tool.name == "Tool" else [tool]
 
     def check(expected, *args):
         nonlocal count
         if "--execute" in args:
             raise ValueError("Only preflight tests are allowed")
-        run = subprocess.run([tool, *args], capture_output=True, text=True, timeout=20)
+        run = subprocess.run([*command, *args], capture_output=True, text=True, timeout=20)
         try:
             result = json.loads(run.stdout)
         except ValueError as error:
@@ -39,6 +40,10 @@ def main(tool):
     url = "https://detail.1688.com/offer/123456789.html?test=1&source=cli"
     check(True, "stock", url)
     check(True, "stock", url, "--submit")
+    direct = check(True, "stock", url, "--submit-only")
+    assert direct["action"] == "submit-only" and direct["archiveRequested"] is False and direct["execute"] is False and direct["submitted"] is False
+    check(False, "stock", url, "--submit-only", "--submit")
+    check(False, "stock", url, "--submit-only", "--submit-only")
     check(False, "stock")
     check(False, "stock", url, "--unknown")
     check(False, "stock", url.replace("https:", "http:"))

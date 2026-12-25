@@ -18,6 +18,37 @@ class Defaults(unittest.TestCase):
             status = media.main()
         return invoke.call_args.args[0], status, json.loads(out.getvalue())
 
+    def test_submit_only_requires_positive_receipt_without_archive(self):
+        args = ['stock','https://detail.1688.com/offer/12345.html?skuId=3','--submit-only','--execute']
+        receipt = dict(ok=True, status='submitted', action='submit-only', submitted=True,
+                       offerID='12345', store='STATIQ的店', profile='second', execute=True, archiveRequested=False)
+        with patch('archive.find_existing', return_value=None), patch('archive.archive_lock'), patch('collect1688.collect') as collect:
+            cmd, code, data = self.cli(args, receipt.copy())
+            self.assertEqual(cmd, ['tool','--cli',*args])
+            self.assertEqual((code, data['ok']), (0, True))
+            self.assertNotIn('materials',data)
+            for changed in [dict(offerID='3'),dict(profile='first'),dict(store='other'),dict(submitted=False),
+                            dict(archiveRequested=True),dict(archive='/tmp/no'),dict(status='checked'),dict(action='submit')]:
+                _, code, data = self.cli(args, dict(receipt,**changed))
+                self.assertEqual((code, data['status'], data['retry']), (1,'unknown',False))
+            _, code, data = self.cli(args[:2]+['--submit','--execute'],dict(receipt,action='submit',archiveRequested=True))
+            self.assertEqual((code, data['materialError']),(1,'无归档回执'))
+            collect.assert_not_called()
+
+    def test_preflight_rejects_contradictory_receipts(self):
+        with patch('archive.find_existing', return_value=None), patch('archive.archive_lock'):
+            for action in ('submit-only', 'submit', 'archive'):
+                args = ['stock','https://detail.1688.com/offer/12345.html']
+                if action != 'archive':
+                    args.append('--' + action)
+                receipt = dict(ok=True, status='checked', action=action, submitted=False, offerID='12345',
+                               store='STATIQ的店', profile='second', execute=False, archiveRequested=action!='submit-only')
+                self.assertEqual(self.cli(args,receipt.copy())[1], 0)
+                for change in [dict(submitted=True),dict(action='wrong'),dict(archive='/tmp/no'),
+                               dict(archiveRequested=action=='submit-only')]:
+                    _, code, data = self.cli(args,dict(receipt,**change))
+                    self.assertEqual((code,data['status'],data['retry']), (1,'unknown',False))
+
     def test_declaration(self):
         target = 'xiaohongshu:second'
         args = ['distribute','demo','--target','douyin:first','--target',target]
@@ -69,16 +100,25 @@ class Launch(unittest.TestCase):
         self.plist = self.app / 'Contents/Info.plist'
         self.info = dict(CFBundleIdentifier='local.studio.private.media.beta.1',
                          CFBundleExecutable='Tool', StudioPrivateTool='media', StudioCLIVersion=8,
-                         StudioBetaNumber='1', CFBundleShortVersionString='0.1.25')
+                         StudioBetaNumber='1', CFBundleShortVersionString='0.1.26')
         self.plist.write_bytes(media.plistlib.dumps(self.info))
 
     def test_version_gate(self):
-        self.assertEqual(media.resolve(self.exe), (self.exe, 'beta1', '0.1.25'))
+        self.assertEqual(media.resolve(self.exe), (self.exe, 'beta1', '0.1.26'))
         for key,value in [('StudioBetaNumber','7'),('StudioCLIVersion',7),
-                          ('CFBundleShortVersionString','0.1.24'),('CFBundleIdentifier','wrong')]:
+                          ('CFBundleShortVersionString','0.1.25'),('CFBundleIdentifier','wrong')]:
             self.plist.write_bytes(media.plistlib.dumps(dict(self.info, **{key:value})))
             with self.assertRaises(ValueError):
                 media.resolve(self.exe)
+
+    def test_matching_beta_two_identity(self):
+        self.info.update(StudioBetaNumber='2', CFBundleIdentifier='local.studio.private.media.beta.2')
+        self.plist.write_bytes(media.plistlib.dumps(self.info))
+        self.assertEqual(media.resolve(self.exe)[1], 'beta2')
+        self.info.update(CFBundleIdentifier='local.studio.private.media.beta.1')
+        self.plist.write_bytes(media.plistlib.dumps(self.info))
+        with self.assertRaises(ValueError):
+            media.resolve(self.exe)
 
     def test_duplicate_offer_never_invokes_safari(self):
         folder = self.root/'2612-BAG-001'
@@ -93,6 +133,13 @@ class Launch(unittest.TestCase):
         invoke.assert_not_called()
         result = json.loads(out.getvalue())
         self.assertEqual((result['status'],result['project'],result['submitted']),('reused',str(folder),False))
+
+        out = io.StringIO()
+        with patch.object(media,'ROOT',self.root), patch.object(media,'invoke') as invoke, patch.object(
+                media.sys,'argv',['media.py',str(self.exe),'stock',url,'--submit-only','--execute']), redirect_stdout(out):
+            self.assertEqual(media.main(),0)
+        invoke.assert_not_called()
+        self.assertEqual(json.loads(out.getvalue())['status'],'reused')
 
     def test_only_exact_miss_waits(self):
         (self.root/'source-specs-001.txt').write_text('货号：abc')

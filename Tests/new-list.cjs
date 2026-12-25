@@ -11,7 +11,8 @@ function fixture(items,opts={}){
   let url=base+'list/unShelf'
   const tab={index:()=>1,name:()=>'店铺',get url(){return ()=>url},set url(v){url=v;navigations++}}
   const editor={url:()=>base+'good/edit/'+row.id}
-  const w={name:()=>'Second Account — 店铺',id:()=>1,tabs:()=>opts.editor?[tab,editor]:[tab]}
+  let mismatches=opts.mismatches||0
+  const w={name:()=>reloads&&mismatches-- > 0?'Second Account — 加载中':'Second Account — 店铺',id:()=>1,tabs:()=>opts.editor?[tab,editor]:[tab]}
   Object.defineProperty(w,'currentTab',{get:()=>()=>tab,set:v=>assert.equal(v,tab)})
   const show=innerText=>({innerText,offsetWidth:40})
   const ctx=vm.createContext({
@@ -49,6 +50,13 @@ test('reload once, ignore old document, confirm both exact article formats',()=>
     assert.ok(reads>=4)
     assert.deepEqual([reloads,navigations],[1,1])
   }
+})
+test('a transient reload title mismatch settles without a second refresh',()=>{
+  const {result,reloads,navigations}=fixture([row],{mismatches:2})
+  assert.deepEqual([result.status,reloads,navigations],['inspected',1,1])
+  const lost=fixture([row],{mismatches:100})
+  assert.equal(lost.navigations,0)
+  assert.match(lost.result.error,/已下架页面或账号变化/)
 })
 test('only confirmed empty refreshed list is eligible to wait',()=>{
   const {result}=fixture([])

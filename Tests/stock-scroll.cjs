@@ -2,10 +2,11 @@ const test=require('node:test'),assert=require('node:assert/strict'),vm=require(
 const src=require('fs').readFileSync(require('path').join(__dirname,'../stock-scroll.js'),'utf8')
 function fixture(){
  const page={scrollHeight:3000}, img={complete:false,naturalWidth:640,naturalHeight:750,currentSrc:'https://cbu01.alicdn.com/a.jpg'}
- const root={querySelector:()=>null,querySelectorAll:()=>[img]}
+ const nodes=[img]
+ const root={querySelector:()=>null,querySelectorAll:()=>nodes}
  const env={document:{scrollingElement:page,querySelector:sel=>sel==='#description'?{getBoundingClientRect:()=>({bottom:(page.end??page.scrollHeight)-env.scrollY})}:sel==='#sameProduct .common-title'?page.title:{shadowRoot:root}},location:{origin:'https://detail.1688.com',pathname:'/offer/123.html'},scrollY:0,innerHeight:800,window:{scrollTo({top}){env.scrollY=Math.min(top,page.scrollHeight-env.innerHeight)}}}
  const run=vm.runInNewContext(src,env)
- return {env,page,img,tick:()=>run('scroll','123','token')}
+ return {env,page,img,nodes,tick:()=>run('scroll','123','token')}
 }
 test('tracks moving bottom and waits for loaded shadow images',()=>{
  const {env,page,img,tick}=fixture()
@@ -46,4 +47,34 @@ test('without a recommendation title stop at the end of description',()=>{
  for(let i=0;i<15;i++)tick()
  assert.equal(env.scrollY,1150)
  assert.equal(tick(),JSON.stringify([img.currentSrc]))
+})
+
+function pixel(extra={}){
+ return {complete:true,naturalWidth:1,naturalHeight:1,currentSrc:'https://cbu01.alicdn.com/img/ibank/pixel.jpg',
+   getAttribute:key=>key==='usemap'?'#hot':null,...extra}
+}
+function finish(tick){
+ let result='wait'
+ for(let i=0;i<100 && result==='wait';i++) result=tick()
+ return result
+}
+test('verified image map pixels do not displace product URLs',()=>{
+ const {img,nodes,tick}=fixture()
+ img.complete=true
+ nodes.unshift(pixel())
+ nodes.push(pixel(),{...img,currentSrc:'https://cbu01.alicdn.com/b.jpg'})
+ assert.deepEqual(JSON.parse(finish(tick)),[img.currentSrc,'https://cbu01.alicdn.com/b.jpg'])
+})
+test('only a pixel, ordinary placeholders, broken maps or pending originals still block',()=>{
+ for(const item of [pixel({complete:false}),pixel({naturalWidth:0}),pixel({getAttribute:()=>null}),
+   pixel({getAttribute:key=>key==='usemap'?'#area':key==='data-src'?'original.jpg':null}),
+   pixel({currentSrc:'https://example.org/pixel.jpg'})]){
+   const {img,nodes,tick}=fixture()
+   img.complete=true
+   nodes.push(item)
+   assert.match(finish(tick),/第2.2张/)
+ }
+ const {nodes,tick}=fixture()
+ nodes[0]=pixel()
+ assert.match(finish(tick),/未识别到图片/)
 })

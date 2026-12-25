@@ -85,6 +85,16 @@ python3 -B Tests/product-binding.py ./media
 
 「内容分发 → 通用设置」可勾选「笔记含AI合成内容（仅小红书）」。普通手动任务默认关闭，切换项目或清空时重置。勾选后图文、视频都在小红书内容设置中选择声明并回读，不能确认时保留草稿。CLI 8 的 distribute 支持 --declare-ai，需要至少一个小红书目标，其他平台忽略该声明。STATIQ 技能对小红书自动附加该选项，预检看 aiDeclarationTargets，执行后看 results 的 aiDeclarationVerified。声明与原创开关、文案及发布操作分开。
 
+### 详情图检查
+
+采集时只排除已加载完成、原始宽高均为 1 像素、带 usemap 的阿里图片库热区图。如果有候选原图地址则保留检查。其他图片必须全部加载，且至少有一张有效详情图。检查失败时显示首个异常元素的序号、尺寸和原因。
+
+## 单独铺货
+
+从 0.1.26 开始，完整上新仍用 `--submit` 保存并铺货。单独铺货仅供明确指定时使用，归档失败不自动改走此路径。预检三个模式都应返回 `submitted=false` 和各自的 action、archiveRequested。
+
+当 `--cli launch info` 返回 `stockSubmitOnly=true`，可用 `--cli launch stock "$URL" --submit-only` 预检。加 `--execute` 后只执行单店铺货。与 `--submit` 互斥。保留商品查重、提交记录、Safari 第二账号、商品 ID、小红书 STATIQ的店唯一勾选及成功提示核对。工具点击商品页「立即铺货」，按需勾选店铺，再点击「立即铺货（单店）」。此模式不滚动或保存详情图。成功时返回 `status=submitted`、`submitted=true`、`archiveRequested=false`。后续单独保存网页时仅用 `stock "$URL" --execute`。状态未知或已有提交记录禁止再次提交。
+
 ## AI 上新脚本
 
 「脚本」只读展示应用能力。AI 通过应用内的 `Tool --cli launch` 调用，使用当前应用的版本和资源。构建机的 /usr/bin/python3 需要 beautifulsoup4、soupsieve、typing_extensions，构建时一起复制模块与许可。运行脚本需要可用的 /usr/bin/python3（3.9 或更高），不依赖外部技能目录。

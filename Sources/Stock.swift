@@ -48,7 +48,7 @@ enum Stock {
 
     static func key(_ id: String) -> String { "stock.STATIQ." + id }
 
-    @MainActor static func run(_ link: String, id: String, only: Bool, progress: (String) -> Void,
+    @MainActor static func run(_ link: String, id: String, only: Bool, direct: Bool = false, progress: (String) -> Void,
                                saved: (URL, Int) -> Void, markAttempt: () throws -> Void) async throws -> String {
         let token = UUID().uuidString
         progress("正在打开 1688 商品页…")
@@ -58,18 +58,23 @@ enum Stock {
             state = try await Stock.call("opened",id,token,link)
         }
         guard state == "ready" else { throw DistributionError.message(state) }
-        progress("正在逐屏滚动至「同款推荐」前，等待详情图加载…")
-        let list = try await Stock.call("scroll",id,token,link)
-        guard let urls = try? JSONDecoder().decode([String].self,from:Data(list.utf8)), !urls.isEmpty else {
-            throw DistributionError.message(String(list.prefix(160)))
-        }
-        progress("正在归档并核对 \(urls.count) 张详情图…")
-        let snapshot = try await Stock.call("snapshot",id,token,link)
-        guard snapshot.hasPrefix("<!DOCTYPE html>") else { throw DistributionError.message(String(snapshot.prefix(180))) }
-        let file = try await StockSnapshot.save(snapshot,link,id,token,urls)
-        saved(file, urls.count)
-        if only {
-            return "archived"
+        if direct {
+            guard !only else { throw DistributionError.message("仅铺货模式必须指定提交") }
+            progress("仅铺货，跳过网页归档，不生成素材。")
+        } else {
+            progress("正在逐屏滚动至「同款推荐」前，等待详情图加载…")
+            let list = try await Stock.call("scroll",id,token,link)
+            guard let urls = try? JSONDecoder().decode([String].self,from:Data(list.utf8)), !urls.isEmpty else {
+                throw DistributionError.message(String(list.prefix(160)))
+            }
+            progress("正在归档并核对 \(urls.count) 张详情图…")
+            let snapshot = try await Stock.call("snapshot",id,token,link)
+            guard snapshot.hasPrefix("<!DOCTYPE html>") else { throw DistributionError.message(String(snapshot.prefix(180))) }
+            let file = try await StockSnapshot.save(snapshot,link,id,token,urls)
+            saved(file, urls.count)
+            if only {
+                return "archived"
+            }
         }
         progress("正在核对小红书店铺…")
         let selected = try await Stock.call("select",id,token,link)

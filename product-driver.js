@@ -109,8 +109,13 @@ function run(argv){
       if(!id&&!plan.article&&!refresh)return JSON.stringify({ok:true,status:'list',items:call(lt,'list'),submitted:false})
       if(refresh){
         out.searchBy='newList'
-        const current=()=>check(profile(win)&&win.currentTab().index()===lt.index()&&
-          (lt.url()||'').split('?')[0]===list,'已下架页面或账号变化，停止操作')
+        // Safari can update its window and tab titles on different ticks during reload.
+        // Never move to a different tab or URL while waiting for the profile to agree.
+        const current=()=>wait(()=>{
+          check(win.currentTab().index()===lt.index()&&(lt.url()||'').split('?')[0]===list,
+            '已下架页面或账号变化，停止操作')
+          return profile(win)
+        },'已下架页面或账号变化，停止操作',10)
         current()
         const previous=call(lt,'refresh')
         check(Number.isFinite(previous)&&previous>0,'列表刷新未确认')
