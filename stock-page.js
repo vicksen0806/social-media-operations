@@ -1,10 +1,19 @@
 (function (action, id) {
   'use strict';
+  // Only a fresh, read-only probe may wait for the initial blank document.
+  if (action === 'ready' && location.href === 'about:blank') return 'wait';
+  if (/^(?:login|passport|sec|security|verify|captcha|login\.m)\.(?:1688|taobao|alibaba)\.com$/i.test(location.hostname))
+    return '1688 要求登录或安全验证，请保留当前页面并手动处理';
   if (!/^\d+$/.test(id) || location.origin !== 'https://detail.1688.com' ||
       location.pathname !== '/offer/' + id + '.html') return '当前页面与指定的 1688 商品不一致';
   const all = (root, selector) => Array.from(root?.querySelectorAll(selector) || []);
   const shown = el => !!el?.getClientRects().length && getComputedStyle(el).visibility === 'visible';
   const label = el => el?.textContent.trim();
+  const authPrompt = /安全验证|滑块验证|访问验证|请先登录|登录验证|登录[ _-]*阿里巴巴/;
+  if (authPrompt.test(document.title) ||
+      all(document, 'iframe[src*="login.1688.com"], iframe[src*="login.taobao.com"], iframe[src*="/captcha/"], #nc_1_wrapper').some(shown) ||
+      all(document, '[role="dialog"], dialog[open]').some(el => shown(el) && authPrompt.test(el.innerText)))
+    return '1688 要求登录或安全验证，请保留当前页面并手动处理';
   const key = Symbol.for('studio.stock.' + id);
   const state = window[key] || (window[key] = {});
   // 1688 channel-toolbox 1.0.90 uses two nested open shadow roots.

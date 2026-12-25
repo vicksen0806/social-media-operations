@@ -12,7 +12,7 @@ import media
 class Defaults(unittest.TestCase):
     def cli(self, args, reply):
         out = io.StringIO()
-        with patch.object(media, 'resolve', return_value=('tool','beta8','test')), \
+        with patch.object(media, 'resolve', return_value=('tool','beta1','test')), \
              patch.object(media, 'invoke', return_value=(SimpleNamespace(returncode=0),reply)) as invoke, \
              patch.object(media.sys, 'argv', ['media.py','/Tool',*args]), redirect_stdout(out):
             status = media.main()
@@ -67,15 +67,15 @@ class Launch(unittest.TestCase):
         self.exe.parent.mkdir(parents=True)
         self.exe.touch(mode=0o700)
         self.plist = self.app / 'Contents/Info.plist'
-        self.info = dict(CFBundleIdentifier='local.studio.private.media.beta.8',
+        self.info = dict(CFBundleIdentifier='local.studio.private.media.beta.1',
                          CFBundleExecutable='Tool', StudioPrivateTool='media', StudioCLIVersion=8,
-                         StudioBetaNumber='8', CFBundleShortVersionString='0.1.26')
+                         StudioBetaNumber='1', CFBundleShortVersionString='0.1.25')
         self.plist.write_bytes(media.plistlib.dumps(self.info))
 
     def test_version_gate(self):
-        self.assertEqual(media.resolve(self.exe), (self.exe, 'beta8', '0.1.26'))
+        self.assertEqual(media.resolve(self.exe), (self.exe, 'beta1', '0.1.25'))
         for key,value in [('StudioBetaNumber','7'),('StudioCLIVersion',7),
-                          ('CFBundleShortVersionString','0.1.25'),('CFBundleIdentifier','wrong')]:
+                          ('CFBundleShortVersionString','0.1.24'),('CFBundleIdentifier','wrong')]:
             self.plist.write_bytes(media.plistlib.dumps(dict(self.info, **{key:value})))
             with self.assertRaises(ValueError):
                 media.resolve(self.exe)
@@ -98,18 +98,22 @@ class Launch(unittest.TestCase):
         (self.root/'source-specs-001.txt').write_text('货号：abc')
         cmd=[str(self.exe),'--cli','product','inspect','--project',str(self.root)]
         miss=dict(ok=False,status='stopped',submitted=False,completed=[],reusedEditor=False,
-                  id='',searchBy='article',resultCount=0,error='Error: 已下架商品中未找到此货号')
+                  id='',searchBy='newList',refreshed=True,resultCount=0,error='Error: 已下架商品中未找到此货号')
         def reply(data):
             return SimpleNamespace(returncode=1,stdout=json.dumps(data))
         with patch.object(media.subprocess,'run',side_effect=[reply(miss),reply(dict(miss,status='expired'))]) as run, \
              patch.object(media.time,'sleep') as sleep:
             _,out=media.invoke(cmd,self.root)
-            sleep.assert_called_once_with(10)
+            sleep.assert_called_once_with(15)
             self.assertEqual((run.call_count,out['inspectAttempts'],out['status']),(2,2,'expired'))
         with patch.object(media.subprocess,'run',return_value=reply(miss)) as run, patch.object(media.time,'sleep') as sleep:
             _,out=media.invoke(cmd,self.root)
-            self.assertEqual((run.call_count,out['inspectAttempts']),(7,7))
-            self.assertEqual([c.args[0] for c in sleep.call_args_list],[10,20,40,60,90,120])
+            self.assertEqual((run.call_count,out['inspectAttempts']),(4,4))
+            self.assertEqual([c.args[0] for c in sleep.call_args_list],[15,30,60])
+            self.assertEqual(run.call_args.args[0][-1], '--new-list')
+        with patch.object(media.subprocess,'run',return_value=reply(dict(miss,refreshed=False))) as run:
+            media.invoke(cmd,self.root)
+            self.assertEqual(run.call_count,1)
         (self.root/'product.json').touch()
         with patch.object(media.subprocess,'run') as run, self.assertRaises(ValueError):
             media.invoke(cmd,self.root)

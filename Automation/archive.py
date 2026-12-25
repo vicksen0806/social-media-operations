@@ -72,6 +72,8 @@ def read_binding(folder):
 def check_binding(folder, images):
     data = read_binding(folder)
     fields = {'product_id', '1688_id', 'qianfan_id', 'article_number'}
+    if 'supplier_article' in data:
+        fields.add('supplier_article')
     require(isinstance(data, dict) and set(data) == fields | {'sku_images', 'sha256'},
             'product.json 字段不完整或有多余字段')
     require(all(isinstance(data[k], str) and data[k] and data[k].strip() == data[k] for k in fields),
@@ -81,9 +83,13 @@ def check_binding(folder, images):
     source = folder/'source-specs-001.txt'
     require(source.is_file(), '绑定缺少 source-specs-001.txt')
     text = source.read_text(encoding='utf-8-sig')
-    offers = re.findall(r'https://detail\.1688\.com/offer/([1-9][0-9]{0,19})\.html', text)
+    links = [line.strip() for line in text.splitlines() if '1688.com/offer/' in line]
+    require(links == [f"https://detail.1688.com/offer/{data['1688_id']}.html"], '绑定与来源链接不符')
+    if 'supplier_article' in data:
+        require(data['article_number'] == 'A#' + data['1688_id']
+                and data['supplier_article'] != data['article_number'], '双货号与来源商品不符')
     codes = re.findall(r'(?m)^[ \t]*货号[ \t]*[:：][ \t]*([^\r\n]+)', text)
-    require(set(offers) == {data['1688_id']} and {c.strip() for c in codes} == {data['article_number']},
+    require({c.strip() for c in codes} == {data.get('supplier_article', data['article_number'])},
             '绑定与来源链接或货号不符')
     sku = data['sku_images']
     require(isinstance(sku, dict) and sku and all(

@@ -42,15 +42,24 @@ function run(argv){
       const enabledSpecs=review(owner.currentTab())
       return JSON.stringify(Object.assign(out,{ok:true,status:'returned',reusedEditor:true,enabledSpecs}))
     }
+    if(plan.newList||plan.refreshList){
+      check(!id&&(plan.article||plan.refreshList)&&!plan.execute&&!plan.folder,'新品查询条件异常')
+      check(!windows().some(w=>w.tabs().some(t=>(t.url()||'').startsWith(base+'good/edit/'))),'已有编辑页，停止刷新')
+      const existing=matches(list)
+      check(existing.length<=1,'已下架列表不唯一')
+      if(existing.length)check(status(existing[0][1])==='ready',expiredMessage)
+    }
+    const refresh=plan.newList||plan.refreshList
     const found=id?live(edit):[]
     check(found.length<=1,'重复编辑页，请保留一个')
     // Only a previously verified, same-document editor can skip list navigation.
     const reuse=found.length===1
     const home='https://ark.xiaohongshu.com/app-system/home'
-    const sources=reuse?[]:[list,base+'list/shelf',base+'list',base+'list/all',home].flatMap(live)
+    const sources=reuse?[]:refresh?live(list):[list,base+'list/shelf',base+'list',base+'list/all',home].flatMap(live)
     const win=reuse?found[0][0]:sources.length?sources[0][0]:windows()[0]
     check(win,'请在 Safari 打开 Second Account')
     const active=win.currentTab()
+    if(refresh&&(active.url()||'').startsWith(base))check(status(active)==='ready',expiredMessage)
     if(!reuse&&(active.url()||'').startsWith(base)&&status(active)==='expired'&&!sources.length)throw Error(expiredMessage)
     function create(url){
       win.tabs.push(safari.Tab({url}))
@@ -60,7 +69,7 @@ function run(argv){
     const key=ObjC.unwrap($.NSUUID.UUID.UUIDString)
     function call(tab,op,extra){
       wait(()=>profile(win),'Safari 账号变化，请检查 Second Account',15)
-      const target=['list','query','search','results'].includes(op)?list:edit
+      const target=['list','query','search','results','refresh','fresh'].includes(op)?list:edit
       check((tab.url()||'').split('?')[0]===target,'Safari 页面变化')
       const arg=JSON.stringify(Object.assign({id,key,article:plan.article},extra||{}))
       const script='(()=>{try{return JSON.stringify({data:'+page+'('+JSON.stringify(op)+','+arg+')})}catch(e){return JSON.stringify({error:e.message})}})()'
@@ -75,6 +84,12 @@ function run(argv){
         return safari.doJavaScript(
         'document.body && document.body.innerText.includes("STATIQ的店") && ('+condition+')',{in:tab})},'请检查登录、店铺及页面加载',90)
     }
+    const sourceLines=(plan.source||'').split(/\r?\n/).map(x=>x.trim()).filter(Boolean)
+    const prefix=/^(?:原始标题|商品标题|标题)\s*[:：]\s*/
+    const titleLine=sourceLines.find(x=>prefix.test(x))||sourceLines.find(x=>!x.startsWith('https://'))||''
+    const sourceTitle=titleLine.replace(prefix,'').replace(/\s*-\s*阿里巴巴$/,'').trim()
+    const titleMatches=title=>!!sourceTitle&&title.trim()===sourceTitle
+    const alternate=code=>/^[1-9][0-9]{0,19}$/.test(plan.offerID)&&code==='A#'+plan.offerID
     let rows,tab
     out.reusedEditor=reuse
     if(reuse){
@@ -91,21 +106,54 @@ function run(argv){
         lt.url=list
       }
       ready(lt,list,'document.querySelector("input[placeholder*=商品名称]") && document.querySelector(".d-pagination-total") && !Array.from(document.querySelectorAll(".d-table-loading")).some(x=>x.offsetWidth)')
-      if(!id&&!plan.article)return JSON.stringify({ok:true,status:'list',items:call(lt,'list'),submitted:false})
-      out.searchBy=id?'id':'article'
-      call(lt,'query')
-      delay(.25)
-      call(lt,'search')
-      const result=wait(()=>call(lt,'results'),'搜索结果未稳定，停止匹配',75)
-      out.resultCount=result.total
-      check(result.total===result.items.length,'搜索结果未完整显示，请提供唯一的千帆商品 ID')
-      rows=result.items.filter(x=>id?x.id===id:x.code===plan.article)
+      if(!id&&!plan.article&&!refresh)return JSON.stringify({ok:true,status:'list',items:call(lt,'list'),submitted:false})
+      if(refresh){
+        out.searchBy='newList'
+        const current=()=>check(profile(win)&&win.currentTab().index()===lt.index()&&
+          (lt.url()||'').split('?')[0]===list,'已下架页面或账号变化，停止操作')
+        current()
+        const previous=call(lt,'refresh')
+        check(Number.isFinite(previous)&&previous>0,'列表刷新未确认')
+        let last=''
+        const fresh=wait(()=>{
+          current()
+          const pageStatus=status(lt)
+          if(pageStatus==='expired')throw Error(expiredMessage)
+          if(pageStatus!=='ready'||!safari.doJavaScript('document.body && document.readyState==="complete" && !!document.querySelector(".d-pagination-total")',{in:lt}))return false
+          const value=call(lt,'fresh',{previous})
+          if(!value||value.origin===previous){last='';return false}
+          const stamp=JSON.stringify(value)
+          if(last===stamp)return value
+          last=stamp
+          return false
+        },'未取得完整的新列表，请检查登录、分页或筛选条件',90)
+        current()
+        check(fresh.items.length===fresh.total&&fresh.items.every(x=>x.id&&x.title),'已下架列表不完整')
+        out.refreshed=true
+        if(plan.refreshList)return JSON.stringify(Object.assign(out,{ok:true,status:'list',items:fresh.items}))
+        rows=fresh.items.filter(x=>x.code===plan.article||alternate(x.code))
+        out.resultCount=rows.length
+        const sameTitle=x=>x.title===sourceTitle||x.title.endsWith(' '+sourceTitle)
+        check(sourceTitle&&!fresh.items.some(x=>!rows.includes(x)&&sameTitle(x)),'同标题商品货号异常，停止匹配')
+        check(rows.every(sameTitle),'列表商品标题与来源不符')
+      }else{
+        out.searchBy=id?'id':'article'
+        call(lt,'query')
+        delay(.25)
+        call(lt,'search')
+        const result=wait(()=>call(lt,'results'),'搜索结果未稳定，停止匹配',75)
+        out.resultCount=result.total
+        check(result.total===result.items.length,'搜索结果未完整显示，请提供唯一的千帆商品 ID')
+        rows=result.items.filter(x=>id?x.id===id:x.code===plan.article)
+      }
       check(rows.length>0,id?'已下架商品中未找到此 ID，不改用货号':'已下架商品中未找到此货号')
       check(rows.length===1,'同货号匹配多件商品，请指定千帆商品 ID')
+      if(plan.newList)check(/^[0-9a-f]{24}$/.test(rows[0].id),'商品 ID 无效')
       id=rows[0].id
       out.id=id
       edit=base+'good/edit/'+id
       check(status(lt)==='ready'&&(lt.url()||'').split('?')[0]===list,expiredMessage)
+      if(plan.newList)check(win.currentTab().index()===lt.index()&&profile(win),'列表页面已切换')
       lt.url=edit
       tab=lt
     }
@@ -116,10 +164,16 @@ function run(argv){
     const info=act('start',{reuse,row:rows?rows[0]:null})
     out.product=info
     if(!reuse)check(info.code && info.code===rows[0].code && rows[0].title.includes(info.title),'货号或标题与列表不符')
-    if(plan.article)check(plan.article===info.code,'绑定货号与商品不一致')
+    const initial=plan.newList||plan.firstBinding
+    if(plan.article)check(plan.article===info.code||(initial&&alternate(info.code)),'绑定货号与商品不一致')
+    if(initial){
+      check(titleMatches(info.title),'商品标题与来源不符')
+      out.matchedBy=info.code===plan.article?'article':'offerID'
+      out.supplierArticle=plan.article
+    }
     if(!plan.folder)return JSON.stringify(Object.assign(out,{ok:true,status:'inspected'}))
     const sourceCode=plan.source.match(/(?:^|\n)\s*货号\s*[:：]\s*([^\n\r]+)/)
-    check(sourceCode ? sourceCode[1].trim()===info.code : plan.source.includes(info.title),'档案缺少匹配的货号或商品标题')
+    check(sourceCode ? sourceCode[1].trim()===(plan.firstBinding?plan.article:(plan.supplierArticle||info.code)) : plan.source.includes(info.title),'档案缺少匹配的货号或商品标题')
     check(JSON.stringify(info.names.slice().sort())===JSON.stringify(Object.keys(plan.sku).sort()),'规格必须逐一对应')
     check(plan.main.length<=10,'超过千帆主图上限')
     out.sku=plan.sku

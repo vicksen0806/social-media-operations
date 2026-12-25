@@ -86,7 +86,7 @@ struct ProductEditorView: View {
                     Button(items.isEmpty ? "读取商品列表" : "刷新列表") {
                         resetProduct()
                         selected = ""; items = []
-                        request(["inspect"], "正在读取已下架商品…")
+                        request(["inspect","--refresh-list"], "正在刷新已下架列表…")
                     }
                 }
                 if let current {
@@ -207,7 +207,12 @@ struct ProductEditorView: View {
                 request(["fill","--project",url.path],"正在核对图片、商品和规格…",automatic:true)
             } else {
                 resetProduct(); selected = ""; items = []
-                request(["inspect","--project",url.path],"正在按档案货号搜索千帆商品…")
+                let source = try String(contentsOf:url.appendingPathComponent("source-specs-001.txt"),encoding:.utf8)
+                if (try? ProductBinding.offerNumber(source)) != nil {
+                    request(["inspect","--project",url.path,"--wait-new"],"正在刷新已下架列表，等待新品同步并匹配货号…")
+                } else {
+                    request(["inspect","--project",url.path],"正在按档案货号搜索千帆商品…")
+                }
             }
         } catch { failed = true; message = error.localizedDescription }
     }
@@ -230,7 +235,23 @@ struct ProductEditorView: View {
             }
             do {
                 let reply = try await Task.detached {
-                    let (data,_) = try ProductCLI.perform(args)
+                    let data: Data
+                    if args.last == "--wait-new" {
+                        // Share the launch command's bounded polling and source checks.
+                        guard let tool = Bundle.main.executableURL else { throw DistributionError.message("找不到应用入口") }
+                        let task = Process(), pipe = Pipe()
+                        task.executableURL = tool
+                        task.arguments = ["--cli","launch","product"] + args
+                        task.standardOutput = pipe
+                        try task.run()
+                        data = pipe.fileHandleForReading.readDataToEndOfFile()
+                        task.waitUntilExit()
+                        guard task.terminationReason == .exit, !data.isEmpty else {
+                            throw DistributionError.message("新品查询中断，请保留现场。")
+                        }
+                    } else {
+                        data = try ProductCLI.perform(args).0
+                    }
                     return try JSONDecoder().decode(EditorReply.self,from:data)
                 }.value
                 guard reply.ok, reply.submitted == false else {

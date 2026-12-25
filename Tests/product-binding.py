@@ -40,4 +40,42 @@ with tempfile.TemporaryDirectory() as tmp:
         (p/f).write_bytes(png+b'changed')
         reject(f)
         (p/f).write_bytes(png)
-    print("PASS 11 binding guard checks")
+    reject("已有绑定","--new-list",action="inspect")
+    write(article_number="A#12345",supplier_article="A1")
+    reject("规格图","--sku","蓝=main-001.png")
+    reject("身份","--replace","--id","b"*24,"--sku","红=main-001.png",action="bind")
+    write(article_number="A#12345",supplier_article="A2")
+    reject("身份")
+    write(article_number="A#12345")
+    reject("身份")
+    write(article_number="A#123456",supplier_article="A1")
+    reject("无效")
+    write(article_number="A#12345",supplier_article="A1")
+    original=info.read_text()
+    info.write_text(original.replace(".html",".html.bak"))
+    reject("标准")
+    info.write_text(original+"\nhttps://detail.1688.com/offer/777.html")
+    reject("标准")
+    info.write_text(original.replace("货号：A1","供应商货号：A1\n货号：A#12345"))
+    write(article_number="A#12345")
+    reject("规格图","--sku","蓝=main-001.png")
+    print("PASS 20 binding guard checks")
+
+    spec = spec_from_file_location("archive", Path(__file__).resolve().parents[1]/'Automation/archive.py')
+    archive = module_from_spec(spec)
+    spec.loader.exec_module(archive)
+    images = {name: bytes.fromhex(value) for name,value in data['sha256'].items()}
+    archive.check_binding(p,images)  # previously separated supplier/platform lines
+    info.write_text(original)
+    write()
+    archive.check_binding(p,images)
+    write(article_number="A#12345",supplier_article="A1")
+    archive.check_binding(p,images)
+    for code,supplier in [('A#1234','A1'),('A#12345','A2'),('A#12345','A#12345'),('A1','A1')]:
+        write(article_number=code,supplier_article=supplier)
+        try:
+            archive.check_binding(p,images)
+        except SystemExit:
+            continue
+        raise AssertionError((code,supplier))
+    print("PASS 7 archive binding checks")

@@ -19,15 +19,18 @@ function run(argv) {
     win.tabs.push(safari.Tab({url}))
     win.currentTab = win.tabs[win.tabs.length - 1]
     win.index = 1
-    delay(0.6)
   } else {
     win = bound(safari.windows[0])
   }
   function invoke(action) {
     const tab = win.currentTab()
     const current = tab.url() || ''
+    if (safari.windows[0].id() !== win.id()) throw Error('Safari 已切换窗口，操作已停止')
     if (prepare && (!current || current === 'about:blank' || !profile(win))) return 'wait'
-    if (!profile(win) || safari.windows[0].id() !== win.id() || !new RegExp('^https://detail\\.1688\\.com/offer/' + id + '\\.html([?#]|$)').test(current))
+    if (!profile(win)) throw Error('请核对 Safari Second Account，操作已停止')
+    if (/^https:\/\/(?:login|passport|sec|security|verify|captcha|login\.m)\.(?:1688|taobao|alibaba)\.com(?:[\/?#]|$)/i.test(current))
+      throw Error('1688 要求登录或安全验证，请保留当前页面并手动处理')
+    if (!new RegExp('^https://detail\\.1688\\.com/offer/' + id + '\\.html([?#]|$)').test(current))
       throw Error('Safari 已切换页面，请检查商品、登录和验证提示')
     const guard = prepare ? '' : 'if(window['+marker+']!==true)return "商品标签页已改变";'
     if (action === 'scroll' || action === 'snapshot') {
@@ -36,7 +39,9 @@ function run(argv) {
       return safari.doJavaScript('(()=>{'+guard+'return '+fn+'('+args+')})()', {in:tab})
     }
     const script = '(()=>{' + guard + 'const result=' + page + '(' + JSON.stringify(action) + ',' + JSON.stringify(id) + ');if(result==="ready")window['+marker+']=true;return result})()'
-    return safari.doJavaScript(script,{in:tab})
+    // A newly opened tab may not have a script context on the first probe.
+    const response = safari.doJavaScript(script,{in:tab})
+    return prepare && response == null ? 'wait' : response
   }
   function poll(action, count, reason) {
     for (let n=0; n<count; n++) {
@@ -46,7 +51,7 @@ function run(argv) {
     }
     return reason
   }
-  if (prepare) return poll('ready',110,'未找到分销代发入口，请检查登录或商品是否支持铺货')
+  if (prepare) return poll('ready',110,'等待商品页就绪超时，请核对 Second Account、登录状态与分销代发入口')
   if (phase === 'scroll') return poll('scroll',320,'滚动加载超时，未保存归档')
   if (phase === 'snapshot') return invoke('snapshot')
   if (phase === 'select') {

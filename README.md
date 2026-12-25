@@ -91,6 +91,7 @@ python3 -B Tests/product-binding.py ./media
 
 - info 检查入口和版本。archive 管理查重、编号、来源文件、归档与校验。collect 仅读本地网页归档。两个命令沿用文本回执，其余使用 JSON。
 - stock 提交前按商品编号查重，已归档返回 reused。收到归档后提取图片与参数。回执不明确时保留现场，不重复提交。
-- product inspect --project DIR --wait-new 仅在新品货号无匹配时限次复查。bind 绑定商品与规格，fill 核对后换图并开启规格，仅在成功后返回 reviewToken。
+- 1688 打开商品时等待目标页面就绪，遇到登录、安全验证或商品变化时停止。提交操作不自动重试。
+- product inspect --project DIR --wait-new 仅用于未绑定新品。刷新店铺已下架列表，确认文档更新、完整列表稳定后，同时匹配来源货号和 A# 加完整 1688 商品编号。仅在零匹配时依次等待 15、30、60 秒再刷新，最多四轮。重复命中、分页不全、账号异常或存在编辑页时停止。首次绑定核对标题和全部规格，平台货号写入 article_number，若与供应商不同另记 supplier_article，保留原始来源。已有绑定仍按千帆 ID 定位。bind 绑定商品与规格，fill 核对后换图并开启规格，仅在成功后返回 reviewToken。
 - distribute 对小红书目标自动要求 AI 声明核验。product return --id ID --review-token TOKEN 只激活原待审标签。刷新、切换账号、已提交或快照不符时停止，不重新打开。
 - 测试使用 `node --test Tests/*.cjs` 与 `python3 -B -m unittest discover -s Automation`。对实际安装包再运行 Tests/cli.py、Tests/product-binding.py 及只读预检。

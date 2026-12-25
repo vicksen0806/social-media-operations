@@ -3,9 +3,11 @@ import CryptoKit
 
 struct ProductBinding: Codable, Equatable, Sendable {
     let productID, offerID, itemID, article: String
+    let supplierArticle: String?
     let mapping, hashes: [String:String]
     enum CodingKeys: String, CodingKey {
         case productID = "product_id", offerID = "1688_id", itemID = "qianfan_id"
+        case supplierArticle = "supplier_article"
         case article = "article_number", mapping = "sku_images", hashes = "sha256"
     }
 
@@ -18,6 +20,8 @@ struct ProductBinding: Codable, Equatable, Sendable {
               let saved = try? JSONDecoder().decode(Self.self, from:Data(contentsOf:file)),
               saved.productID == dir.lastPathComponent,
               saved.itemID.wholeMatch(of: #/[a-f0-9]{24}/#) != nil,
+              saved.offerID.wholeMatch(of: #/[1-9][0-9]{0,19}/#) != nil,
+              saved.supplierArticle == nil || (saved.article == "A#" + saved.offerID && saved.supplierArticle != saved.article && saved.supplierArticle != ""),
               !saved.mapping.isEmpty, !saved.mapping.keys.contains("") else {
             throw DistributionError.message("product.json 无效或商品目录编号不符，请核对原档案。")
         }
@@ -33,16 +37,31 @@ struct ProductBinding: Codable, Equatable, Sendable {
         return code
     }
 
-    static func make(_ dir:URL, source:String, id:String, sku:[String:String], hashes:[String:String]) throws -> Self {
-        let offers = Set(source.matches(of: #/https:\/\/detail\.1688\.com\/offer\/([1-9][0-9]{0,19})\.html/#).map { String($0.1) })
-        guard offers.count == 1, let offer = offers.first, let code = articleNumber(source) else {
-            throw DistributionError.message("请核对 source-specs-001.txt 中唯一的 1688 链接与货号。")
+    static func offerNumber(_ source:String) throws -> String {
+        let lines = source.components(separatedBy:.newlines).filter { $0.contains("1688.com/offer/") }
+        guard lines.count == 1, let match = lines[0].trimmingCharacters(in:.whitespaces)
+            .wholeMatch(of: #/https:\/\/detail\.1688\.com\/offer\/([1-9][0-9]{0,19})\.html/#) else {
+            throw DistributionError.message("请核对 source-specs-001.txt 中唯一的标准 1688 链接。")
         }
-        return Self(productID:dir.lastPathComponent,offerID:offer,itemID:id,article:code,mapping:sku,hashes:hashes)
+        return String(match.1)
+    }
+
+    static func make(_ dir:URL, source:String, id:String, sku:[String:String], hashes:[String:String],
+                     platformArticle:String? = nil) throws -> Self {
+        let offer = try offerNumber(source)
+        guard let code = articleNumber(source) else {
+            throw DistributionError.message("请核对 source-specs-001.txt 中唯一的货号。")
+        }
+        let actual = platformArticle ?? code
+        guard actual == code || actual == "A#" + offer else {
+            throw DistributionError.message("千帆货号与来源商品身份不符。")
+        }
+        return Self(productID:dir.lastPathComponent,offerID:offer,itemID:id,article:actual,
+                    supplierArticle:actual == code ? nil : code,mapping:sku,hashes:hashes)
     }
 
     func verify(_ next:Self, allowRemap:Bool) throws {
-        guard itemID == next.itemID, offerID == next.offerID, article == next.article, productID == next.productID else {
+        guard itemID == next.itemID, offerID == next.offerID, article == next.article, supplierArticle == next.supplierArticle, productID == next.productID else {
             throw DistributionError.message("档案与已绑定的商品身份不符，停止操作。")
         }
         if allowRemap { return }

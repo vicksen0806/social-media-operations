@@ -26,20 +26,21 @@ def resolve(tool):
     if (app.is_symlink() or exe.is_symlink() or not exe.is_file() or not os.access(exe, os.X_OK)
             or info.get('CFBundleExecutable') != 'Tool'
             or info.get('StudioPrivateTool') != 'media'
-            or info.get('CFBundleIdentifier') != 'local.studio.private.media' + ('.beta.8' if trial else '')
+            or info.get('CFBundleIdentifier') != 'local.studio.private.media' + ('.beta.1' if trial else '')
             or not isinstance(info.get('StudioCLIVersion'), int) or info['StudioCLIVersion'] < 8
             or not isinstance(version, str) or not re.fullmatch(r'\d+(?:\.\d+)+', version)
-            or (trial and (info['StudioBetaNumber'] != '8' or version != '0.1.26'))):
+            or (trial and (info['StudioBetaNumber'] != '1' or version != '0.1.25'))):
         raise ValueError('应用身份、版本或入口异常，停止调用')
-    return exe, 'beta8' if trial else 'release', version
+    return exe, 'beta1' if trial else 'release', version
 
 
 def invoke(cmd, pending_project=None):
     # Only an unbound new product's exact article miss is safe to poll.
-    delays = (10, 20, 40, 60, 90, 120) if pending_project else ()
+    delays = (15, 30, 60) if pending_project else ()
     if pending_project:
         if cmd[1:5] != ['--cli', 'product', 'inspect', '--project'] or len(cmd) != 6 or cmd[5] != str(pending_project):
             raise ValueError('等待仅适用于未绑定新品的精确查询')
+        cmd = [*cmd, '--new-list']
         root = Path(pending_project)
         specs = root / 'source-specs-001.txt'
         original = specs.read_bytes()
@@ -56,10 +57,10 @@ def invoke(cmd, pending_project=None):
                 and data.get('ok') is False and data.get('status') == 'stopped'
                 and data.get('submitted') is False and data.get('completed') == []
                 and data.get('reusedEditor') is False and data.get('id') == ''
-                and data.get('searchBy') == 'article' and data.get('resultCount') == 0
+                and data.get('refreshed') is True and data.get('searchBy') == 'newList' and data.get('resultCount') == 0
                 and data.get('error') == 'Error: 已下架商品中未找到此货号'):
             return run, data
-        print(f'新品暂未查到，{delays[attempt]} 秒后仅复查相同货号', file=sys.stderr, flush=True)
+        print(f'新品暂未查到，{delays[attempt]} 秒后刷新已下架列表并核对两种货号', file=sys.stderr, flush=True)
         time.sleep(delays[attempt])
 
 

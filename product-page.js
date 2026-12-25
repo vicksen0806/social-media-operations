@@ -5,7 +5,7 @@
   const text=e=>e.innerText.trim()
   check(!/页面过期提醒|当前页面已失效|您已在其他页面切换了账号/.test(document.body.innerText),'千帆页面已过期，操作已停止。请保留未提交内容并核对账号。')
   check(location.origin==='https://ark.xiaohongshu.com' && document.body.innerText.split('\n').some(x=>x.trim()==='STATIQ的店'),'请核对店铺')
-  if(['list','query','search','results'].includes(op)){
+  if(['list','query','search','results','refresh','fresh'].includes(op)){
     check(location.pathname==='/app-item/list/unShelf','请打开已下架')
     const rows=()=>all('tr').map(text).filter(x=>x.includes('商品ID')&&x.split('\n').some(t=>t.trim()==='已下架')).map(x=>({
       id:x.match(/商品ID[:：][ \t]*([a-f0-9]{24})/i)?.[1]?.toLowerCase(),title:x.split('\n')[0],
@@ -13,6 +13,23 @@
     })).filter(x=>x.id)
     if(op==='list')return rows()
     const box=one(all('input[placeholder*="商品名称/ID/商品货号"]').filter(visible),'商品搜索框')
+    if(op==='refresh'||op==='fresh'){
+      check(!all('[role="dialog"],.d-modal,.d-drawer').some(visible),'请保留当前弹窗，停止刷新')
+      const origin=performance.timeOrigin
+      check(Number.isFinite(origin)&&origin>0,'无法识别列表文档')
+      if(op==='refresh'){
+        location.reload()
+        return origin
+      }
+      if(origin===p.previous||document.readyState!=='complete'||all('.d-table-loading').some(visible))return null
+      check(!box.value,'刷新后搜索条件未清空')
+      const count=all('.d-pagination-total').filter(visible)[0]?.innerText.match(/共\s*(\d+)\s*条/)
+      if(!count)return null
+      const items=rows(),total=Number(count[1])
+      if(!total&&!document.body.innerText.includes('暂无数据'))return null
+      if(items.length!==total)return null
+      return {total,items,origin}
+    }
     const query=p.id||p.article
     check(query&&!/[,，\r\n]/.test(query),'请输入单个商品 ID 或货号')
     if(op==='query'){

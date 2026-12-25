@@ -76,3 +76,25 @@ test('changed selection, wrong shop, duplicate, wrong channel or multi-shop neve
   assert.notEqual(call('submit'), 'submitted');
   assert.equal(submit.clicks, 0);
 });
+
+test('Safari tab URL may lead the actual document, but only blank is transient',()=>{
+  const button=element('立即铺货');
+  const document=element('',{'#consign button[data-click="CONSIGN_DF"]':[button]});
+  const ctx={document,window:{},location:new URL('about:blank'),getComputedStyle:()=>({visibility:'visible'})};
+  const run=require('node:vm').runInNewContext(src,ctx);
+  assert.equal(run('ready','123'),'wait');
+  for(const action of ['open','choose','submit'])assert.match(run(action,'123'),/不一致/);
+  ctx.location=new URL('https://detail.1688.com/offer/456.html');
+  assert.match(run('ready','123'),/不一致/);
+  ctx.location=new URL('https://login.1688.com/login.htm');
+  assert.match(run('ready','123'),/要求登录/);
+  ctx.location=new URL('https://detail.1688.com/offer/123.html?skuId=999');
+  document.readyState='loading';
+  assert.equal(run('ready','123'),'wait');
+  document.readyState='complete';
+  document.title='安全验证';
+  assert.match(run('ready','123'),/要求登录/);
+  document.title='商品';
+  assert.equal(run('ready','123'),'ready');
+  assert.equal(button.clicks,0);
+});

@@ -14,9 +14,12 @@ enum ProductCLI {
         guard let action = args.first, ["fill","inspect","bind","return"].contains(action) else { throw invalid }
         var rest = args.dropFirst(), id = "", path = "", execute = false
         var article = "", reviewToken = ""
-        var replace = false
+        var replace = false, newList = false, refreshList = false
+        var pendingSource: String?
         var sku = [String:String]()
         while let flag = rest.popFirst() {
+            if flag == "--refresh-list", action == "inspect", !refreshList { refreshList = true; continue }
+            if flag == "--new-list", action == "inspect", !newList { newList = true; continue }
             if flag == "--replace", action == "bind", !replace { replace = true; continue }
             if flag == "--execute", !execute { execute = true; continue }
             guard let value = rest.popFirst(), !value.isEmpty, !value.hasPrefix("--") else { throw invalid }
@@ -50,9 +53,10 @@ enum ProductCLI {
             }
         }
         if action == "inspect" {
-            guard [id,article,path].filter({ !$0.isEmpty }).count <= 1 else { throw invalid }
+            guard !newList || !path.isEmpty, [id,article,path].filter({ !$0.isEmpty }).count <= 1 else { throw invalid }
             if !path.isEmpty {
                 if let record = try ProductBinding.read(directory) {
+                    guard !newList else { throw DistributionError.message("已有绑定，禁止按新品刷新。") }
                     id = record.itemID
                     article = record.article
                 } else {
@@ -60,6 +64,7 @@ enum ProductCLI {
                     guard let code = ProductBinding.articleNumber(source) else {
                         throw DistributionError.message("档案缺少唯一货号，请输入商品 ID 或货号。")
                     }
+                    if newList { pendingSource = source }
                     article = code
                 }
             }
@@ -74,6 +79,15 @@ enum ProductCLI {
             plan["reviewToken"] = reviewToken
         } else if action == "inspect" {
             guard !execute, sku.isEmpty else { throw invalid }
+            if refreshList {
+                guard path.isEmpty, id.isEmpty, article.isEmpty, !newList else { throw invalid }
+                plan["refreshList"] = true
+            }
+            if let source = pendingSource {
+                plan["newList"] = true
+                plan["source"] = source
+                plan["offerID"] = try ProductBinding.offerNumber(source)
+            }
         } else {
             guard !path.isEmpty, !id.isEmpty, !sku.isEmpty else { throw invalid }
             let dir = URL(fileURLWithPath:path,isDirectory:true)
@@ -106,10 +120,14 @@ enum ProductCLI {
             let source = (try? String(contentsOf:dir.appendingPathComponent("source-specs-001.txt"),encoding:.utf8)) ?? ""
             plan["source"] = source
             if saved != nil || action == "bind" {
-                let record = try ProductBinding.make(dir,source:source,id:id,sku:sku,hashes:hashes)
+                let record = try ProductBinding.make(dir,source:source,id:id,sku:sku,hashes:hashes,
+                    platformArticle:saved?.article)
                 try saved?.verify(record,allowRemap:replace)
                 candidate = record
                 plan["article"] = record.article
+                plan["offerID"] = record.offerID
+                if let supplier = record.supplierArticle { plan["supplierArticle"] = supplier }
+                if saved == nil { plan["firstBinding"] = true }
             }
         }
         guard let script = Bundle.main.url(forResource:"product-driver",withExtension:"js") else { throw invalid }
@@ -117,6 +135,14 @@ enum ProductCLI {
         guard lock >= 0 else { throw DistributionError.message("无法打开操作锁") }
         defer { close(lock) }
         guard flock(lock,LOCK_EX | LOCK_NB) == 0 else { throw DistributionError.message("有其他浏览器任务运行") }
+        let specs = directory.appendingPathComponent("source-specs-001.txt")
+        func checkSnapshot() throws {
+            guard try ProductBinding.read(directory) == saved,
+                  try String(contentsOf:specs,encoding:.utf8) == plan["source"] as? String else {
+                throw DistributionError.message("商品来源或绑定已变化，请重新核对。")
+            }
+        }
+        if newList || candidate != nil { try checkSnapshot() }
         let proc = Process(), pipe = Pipe()
         proc.executableURL = URL(fileURLWithPath:"/usr/bin/osascript")
         proc.arguments = ["-l","JavaScript",script.path,String(decoding:try JSONSerialization.data(withJSONObject:plan),as:UTF8.self), script.deletingLastPathComponent().appendingPathComponent("product-page.js").path]
@@ -129,7 +155,17 @@ enum ProductCLI {
         }
         if action == "bind", let candidate, result["ok"] as? Bool == true,
            result["status"] as? String == "checked", result["submitted"] as? Bool == false {
-            try candidate.save(directory, previous:saved)
+            try checkSnapshot()
+            guard result["id"] as? String == id,
+                  let product = result["product"] as? [String:Any],
+                  let code = product["code"] as? String,
+                  let source = plan["source"] as? String else {
+                throw DistributionError.message("千帆商品 ID 或货号回执异常，未写入绑定。")
+            }
+            let confirmed = try ProductBinding.make(directory,source:source,id:id,sku:sku,
+                                                    hashes:candidate.hashes,platformArticle:code)
+            try saved?.verify(confirmed,allowRemap:replace)
+            try confirmed.save(directory, previous:saved)
             var reply = result
             reply["status"] = "bound"
             return (try JSONSerialization.data(withJSONObject:reply) + Data([10]),0)
