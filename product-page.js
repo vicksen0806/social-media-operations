@@ -69,6 +69,11 @@
   const variants=all('.goods-variants .variant-value-compact').map(e=>[e.querySelector('input').value,e.parentElement]).filter(a=>a[0])
   const names=variants.map(a=>a[0])
   check(new Set(names).size===names.length && names.length>0,'规格不唯一或缺失')
+  check(!names.some(n=>['main','detail'].includes(n)),'规格名称与图片组冲突')
+  const skipped=(op==='start'?p.skippedSpecs:window.__studioEdit?.skippedSpecs)||[]
+  check(Array.isArray(skipped)&&skipped.length<names.length&&new Set(skipped).size===skipped.length&&
+    skipped.every(n=>names.includes(n)),'缺图规格不匹配或全部缺图')
+  const enabled=names.filter(n=>!skipped.includes(n))
   // Only the final 上下架 cell of one exact SKU row may change.
   const tableRows=all('tr',prices)
   const liveRows=tableRows.filter(row=>visible(row)&&all('input',row).length)
@@ -85,7 +90,7 @@
     const aria=cell.querySelector('[aria-checked]')?.getAttribute('aria-checked')
     const on=label==='上架'
     check((!input||input.checked===on)&&(aria==null||aria===String(on)),name+' 开关与文字不一致')
-    check(on||(!input?.disabled&&!target.disabled&&!target.closest('[aria-disabled="true"],.d-switch-disabled,.is-disabled,[disabled]')),name+' 规格不可启用')
+    check((op==='start'&&p.inspectOnly===true)||on===enabled.includes(name)||(!input?.disabled&&!target.disabled&&!target.closest('[aria-disabled="true"],.d-switch-disabled,.is-disabled,[disabled]')),name+' 规格无法切换')
     return {name,row,cell,target,on}
   })
   check(new Set(switches.map(s=>s.row)).size===names.length,'规格行重复')
@@ -93,14 +98,54 @@
   const fixed=JSON.stringify([code,title,
     all('input',prices).filter(i=>!switches.some(s=>s.cell.contains(i)&&i.type==='checkbox')).map(i=>[i.value,i.checked]),
     tableRows.map(row=>switches.some(s=>s.row===row)?all('td',row).slice(0,-1).map(text):text(row))])
+  // Enabling per-variant uploaders moves the empty image column out of the price table.
+  // Compare every input and all remaining cells, including visible inventory and SKU IDs.
+  const revealedTableMatches=original=>{
+    if(original===fixed)return true
+    const before=JSON.parse(original),rows=before[3]
+    const prefix='颜色分类\n行号\n规格图\n售价\n'
+    if(rows.length!==names.length+1||typeof rows[0]!=='string'||!rows[0].startsWith(prefix))return false
+    rows[0]='颜色分类\n*\n行号\n售价\n'+rows[0].slice(prefix.length)
+    for(const cells of rows.slice(1)){
+      if(!Array.isArray(cells)||cells[2]!=='')return false
+      cells.splice(2,1)
+    }
+    return JSON.stringify(before)===fixed
+  }
   const desc=one(all('textarea',field('详情页描述')),'描述')
+  // The platform can hide all per-value uploaders behind a single image switch.
+  // Inspect/bind must not click it. Do not infer a missing SKU from a hidden uploader.
+  const imageSwitch=()=>{
+    const labels=all('.goods-variants *').filter(e=>visible(e)&&
+      Array.from(e.childNodes).some(n=>n.nodeType===3&&n.textContent.trim()==='添加规格图'))
+    let box=one(labels,'添加规格图标签')
+    for(let i=0;i<6&&box&&box.closest('.goods-variants');i++,box=box.parentElement){
+      const list=all('.d-switch,[role="switch"],input[type="checkbox"]',box)
+      if(!list.length)continue
+      const candidates=list.filter(visible)
+      const target=one(candidates.filter(t=>!candidates.some(c=>c!==t&&c.contains(t))),'添加规格图开关')
+      const input=target.type==='checkbox'?target:target.querySelector('input[type="checkbox"]')
+      const aria=target.getAttribute('aria-checked')??target.querySelector('[aria-checked]')?.getAttribute('aria-checked')
+      check(!target.closest('a[href],button[type="submit"],input[type="submit"],[disabled],[aria-disabled="true"],.d-switch-disabled,.is-disabled')&&
+        !(target.type==='submit'&&target.form)&&!target.disabled&&!input?.disabled,'添加规格图开关不可用')
+      check(input||aria!=null||target.classList.contains('d-switch'),'无法确认添加规格图开关状态')
+      const on=input?input.checked:aria!=null?aria==='true':target.classList.contains('d-switch-checked')
+      check(aria==null||aria===String(on),'添加规格图开关状态不一致')
+      return {target,on}
+    }
+    throw Error('找不到添加规格图开关')
+  }
+  const counts=variants.map(([,box])=>all('.upload-list',box).length)
+  const hidden=counts.every(n=>n===0)
+  const thumbnails=()=>switches.map(s=>all('td img',s.row).map(i=>i.dataset.src||i.src||''))
   const group=k=>k==='main'?one(all('.material-space[class*=mainImages] .upload-list',field('商品主图')),'主图'):
     k==='detail'?one(all('.upload-list',field('详情页图片')),'详情图'):
     one(all('.upload-list',one(variants.filter(a=>a[0]===k),'规格')[1]),'规格图')
   const imgs=k=>all('.upload-image img',group(k))
   const url=e=>(e.dataset.src||e.src||'').split('?')[0]
   const read=k=>imgs(k).map(url)
-  const snapshot=()=>Object.fromEntries(['main','detail',...names].map(k=>[k,read(k)]))
+  const snapshot=()=>Object.fromEntries(['main','detail',...names].map((k,i)=>[k,i>=2&&hidden?null:read(k)]))
+  const sizes=data=>Object.fromEntries(names.map(n=>[n,data[n]?.length??null]))
   const drawer=sel=>one(all(sel).filter(visible),sel)
   const button=(box,label)=>{
     const b=one(all('button',box).filter(x=>visible(x)&&text(x)===label),label)
@@ -112,36 +157,80 @@
   }
   if(op==='start'){
     check(!all('.material-space-drawer,.material-upload-drawer').some(visible),'已有图片面板打开')
+    if(hidden)check(!imageSwitch().on,'规格图已开启但上传区未就绪')
     const data=snapshot()
     const previous=window.__studioEdit
-    if(p.reuse){
+    const resume=!!(p.reuse&&previous?.opening)
+    if(resume){
+      // Only a preflight may reconcile an interrupted reveal, before any image operation.
+      check(p.recheckOpening&&!previous.group&&previous.started&&!hidden&&imageSwitch().on&&
+        previous.names===JSON.stringify(names)&&JSON.stringify(previous.shelf)===JSON.stringify(shelf)&&
+        previous.description===desc.value&&JSON.stringify(previous.skippedSpecs)===JSON.stringify(skipped)&&
+        revealedTableMatches(previous.fixed)&&names.every(n=>previous.expected[n]===null&&data[n].length===0)&&
+        ['main','detail'].every(k=>JSON.stringify(data[k])===JSON.stringify(previous.expected[k])),
+        '规格图展开后未通过原页核对，请保留现场')
+    }else if(p.reuse&&!previous){
+      check(p.initialInspect&&p.expectedTitle===title&&code&&
+        (p.article===code||p.offerCode===code),'未核验的编辑页，请按项目和千帆 ID 只读核对')
+    }else if(p.reuse){
       check(previous && previous.fixed===fixed && JSON.stringify(previous.shelf)===JSON.stringify(shelf) && previous.names===JSON.stringify(names) &&
             JSON.stringify(previous.expected)===JSON.stringify(data) &&
+            (!hidden||previous.thumbnails===JSON.stringify(thumbnails())) &&
             (previous.description===undefined||previous.description===desc.value),
             '当前编辑页未通过预检或内容有变化，请先核对待审内容。')
       check(!previous.started,'当前商品已开始编辑，请先审核，不能重复换图。')
     }else{
       check(p.row?.id===p.id && code && title && code===p.row.code && p.row.title.includes(title),'编辑页与搜索结果不一致')
     }
-    window.__studioEdit={key:p.key,description:desc.value,fixed,shelf,names:JSON.stringify(names),expected:data}
-    return {title,code,names,enabledSpecs:names.filter((_,i)=>shelf[i]),main:data.main.length,detail:data.detail.length,description:desc.value.length}
+    window.__studioEdit={key:p.key,description:desc.value,fixed,shelf,names:JSON.stringify(names),expected:data,
+      skippedSpecs:skipped,thumbnails:hidden?JSON.stringify(thumbnails()):null}
+    return {title,code,names,enabledSpecs:names.filter((_,i)=>shelf[i]),main:data.main.length,detail:data.detail.length,
+      description:desc.value.length,needsImageSwitch:hidden,reconciledImageSwitch:resume,skuImageCounts:sizes(data),
+      rowImageCounts:Object.fromEntries(thumbnails().map((images,i)=>[names[i],images.filter(Boolean).length||null]))}
   }
   const state=window.__studioEdit
-  check(state?.key===p.key && fixed===state.fixed && JSON.stringify(names)===state.names,'页面、规格或价格库存发生变化')
+  const revealing=op==='imagesReady'&&state?.opening
+  check(state?.key===p.key && (revealing?revealedTableMatches(state.fixed):fixed===state.fixed) && JSON.stringify(names)===state.names,'页面、规格或价格库存发生变化')
   const same=()=>JSON.stringify(snapshot())===JSON.stringify(state.expected)
   if(op==='shelfRead'){
     check(same()&&state.pendingShelf===p.index&&names[p.index]===p.name,'待确认规格变化')
     check(shelf.every((on,i)=>i===p.index||on===state.shelf[i]),'其他规格开关发生变化')
-    if(!shelf[p.index])return false
-    state.shelf[p.index]=true
+    if(shelf[p.index]!==enabled.includes(p.name))return false
+    state.shelf[p.index]=shelf[p.index]
     delete state.pendingShelf
     return true
   }
   check(state.pendingShelf===undefined&&JSON.stringify(state.shelf)===JSON.stringify(shelf),'规格开关发生变化')
-  if(op==='shelfOn'){
+  if(op==='showImages'){
+    check(hidden&&!state.started&&p.execute===true&&same()&&state.description===desc.value&&
+      state.thumbnails===JSON.stringify(thumbnails()),'规格图开关前页面发生变化')
+    const control=imageSwitch()
+    check(!control.on,'规格图已开启')
+    state.started=true
+    state.opening=true
+    control.target.scrollIntoView({block:'center'})
+    control.target.click()
+    return true
+  }
+  if(op==='imagesReady'){
+    check(state.opening&&state.description===desc.value,'规格图开关状态异常')
+    if(!counts.every(n=>n===1))return false
+    check(imageSwitch().on,'未确认开启规格图')
+    const data=snapshot()
+    check(['main','detail'].every(k=>JSON.stringify(data[k])===JSON.stringify(state.expected[k])),'开启规格图时其他图片改变')
+    check(names.every(n=>data[n].length<=1),'同一规格多张图片')
+    state.expected=data
+    state.fixed=fixed
+    delete state.opening
+    return sizes(data)
+  }
+  check(!hidden&&!state.opening,'规格图上传区域未就绪')
+  if(op==='shelfOn'||op==='shelfOff'){
     check(same()&&state.started&&desc.value===''&&names[p.index]===p.name,'无法核对规格或图片')
     const item=switches[p.index]
-    if(item.on)return 'enabled'
+    const desired=enabled.includes(p.name)
+    check(desired===(op==='shelfOn'),'规格开关与绑定不符')
+    if(item.on===desired)return desired?'enabled':'disabled'
     item.target.scrollIntoView({block:'center',inline:'center'})
     state.pendingShelf=p.index
     item.target.click()
@@ -154,7 +243,7 @@
     return true
   }
   if(['verify','seal','review'].includes(op)){
-    check(shelf.every(Boolean),'仍有未上架规格')
+    check(shelf.every((on,i)=>on===enabled.includes(names[i])),'仍有未上架规格或缺图规格未关闭')
     check(same() && desc.value==='' && field('详情页描述').innerText.includes('0/500'),'图片或描述核对失败')
     check(!all('.material-space-drawer,.material-upload-drawer').some(visible),'图片面板未关闭')
     if(op!=='verify'){
@@ -163,7 +252,7 @@
       check(Number.isFinite(performance.timeOrigin)&&performance.timeOrigin>0,'无法核对原页面')
       if(op==='review'){
         check(origin===p.origin&&state.sealed===origin,'待审页面标识变化')
-        return names
+        return enabled
       }
       // Invalidate the receipt even when manual submission does not navigate.
       const invalidate=()=>{state.review=false}
@@ -181,9 +270,11 @@
     return true
   }
   if(op==='begin'){
+    check(!skipped.includes(p.group),'禁止修改跳过规格的图片')
     state.started=true
     check(same(),'图片已改变')
     const img=imgs(p.group)[p.index]
+    check(!img||p.operation!=='添加','图片位置已被占用')
     state.group=p.group;state.index=p.index;state.file=p.file;state.operation=p.operation
     if(img){
       const a=img.closest('.upload-image')

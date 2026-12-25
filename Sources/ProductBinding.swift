@@ -5,10 +5,19 @@ struct ProductBinding: Codable, Equatable, Sendable {
     let productID, offerID, itemID, article: String
     let supplierArticle: String?
     let mapping, hashes: [String:String]
+    let skippedSpecs: [String]
     enum CodingKeys: String, CodingKey {
         case productID = "product_id", offerID = "1688_id", itemID = "qianfan_id"
-        case supplierArticle = "supplier_article"
+        case supplierArticle = "supplier_article", skippedSpecs = "skipped_specs"
         case article = "article_number", mapping = "sku_images", hashes = "sha256"
+    }
+
+    static func validSpecs(_ mapping:[String:String], skipping:[String]) -> Bool {
+        let names = Array(mapping.keys) + skipping
+        return !mapping.isEmpty && Set(names).count == names.count && names.allSatisfy {
+            !$0.isEmpty && $0 == $0.trimmingCharacters(in:.whitespacesAndNewlines)
+                && $0.rangeOfCharacter(from:.controlCharacters) == nil
+        }
     }
 
     static func read(_ dir: URL) throws -> Self? {
@@ -22,7 +31,7 @@ struct ProductBinding: Codable, Equatable, Sendable {
               saved.itemID.wholeMatch(of: #/[a-f0-9]{24}/#) != nil,
               saved.offerID.wholeMatch(of: #/[1-9][0-9]{0,19}/#) != nil,
               saved.supplierArticle == nil || (saved.article == "A#" + saved.offerID && saved.supplierArticle != saved.article && saved.supplierArticle != ""),
-              !saved.mapping.isEmpty, !saved.mapping.keys.contains("") else {
+              validSpecs(saved.mapping,skipping:saved.skippedSpecs) else {
             throw DistributionError.message("product.json 无效或商品目录编号不符，请核对原档案。")
         }
         return saved
@@ -47,7 +56,10 @@ struct ProductBinding: Codable, Equatable, Sendable {
     }
 
     static func make(_ dir:URL, source:String, id:String, sku:[String:String], hashes:[String:String],
-                     platformArticle:String? = nil) throws -> Self {
+                     skippedSpecs:[String], platformArticle:String? = nil) throws -> Self {
+        guard validSpecs(sku,skipping:skippedSpecs) else {
+            throw DistributionError.message("请保留至少一张规格图，规格名不能重复或同时跳过。")
+        }
         let offer = try offerNumber(source)
         guard let code = articleNumber(source) else {
             throw DistributionError.message("请核对 source-specs-001.txt 中唯一的货号。")
@@ -57,7 +69,7 @@ struct ProductBinding: Codable, Equatable, Sendable {
             throw DistributionError.message("千帆货号与来源商品身份不符。")
         }
         return Self(productID:dir.lastPathComponent,offerID:offer,itemID:id,article:actual,
-                    supplierArticle:actual == code ? nil : code,mapping:sku,hashes:hashes)
+                    supplierArticle:actual == code ? nil : code,mapping:sku,hashes:hashes,skippedSpecs:skippedSpecs)
     }
 
     func verify(_ next:Self, allowRemap:Bool) throws {
@@ -69,7 +81,7 @@ struct ProductBinding: Codable, Equatable, Sendable {
         guard changes.isEmpty else {
             throw DistributionError.message("图片已变化，请重新核对并更新绑定：" + changes.sorted().joined(separator:"、"))
         }
-        guard mapping == next.mapping else { throw DistributionError.message("规格图与已保存的绑定不一致，请先更新绑定。") }
+        guard mapping == next.mapping, skippedSpecs == next.skippedSpecs else { throw DistributionError.message("规格图与已保存的绑定不一致，请先更新绑定。") }
     }
 
     func save(_ dir:URL, previous:Self?) throws {
@@ -79,5 +91,20 @@ struct ProductBinding: Codable, Equatable, Sendable {
         let data = try encoder.encode(self)
         try data.write(to:dir.appendingPathComponent("product.json"),options:previous == nil ? .withoutOverwriting : .atomic)
         guard try Self.read(dir) == self else { throw DistributionError.message("绑定写入校验失败。") }
+    }
+}
+
+extension ProductBinding {
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy:CodingKeys.self)
+        productID = try fields.decode(String.self,forKey:.productID)
+        offerID = try fields.decode(String.self,forKey:.offerID)
+        itemID = try fields.decode(String.self,forKey:.itemID)
+        article = try fields.decode(String.self,forKey:.article)
+        supplierArticle = try fields.decodeIfPresent(String.self,forKey:.supplierArticle)
+        mapping = try fields.decode([String:String].self,forKey:.mapping)
+        hashes = try fields.decode([String:String].self,forKey:.hashes)
+        // Legacy bindings omit this field. An explicit null is malformed.
+        skippedSpecs = fields.contains(.skippedSpecs) ? try fields.decode([String].self,forKey:.skippedSpecs) : []
     }
 }

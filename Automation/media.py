@@ -67,6 +67,15 @@ def invoke(cmd, pending_project=None):
         time.sleep(delays[attempt])
 
 
+def add_materials(data, directory):
+    data['materials'] = str(directory)
+    manifest = Path(directory) / 'manifest.json'
+    if manifest.is_file():
+        details = json.loads(manifest.read_text(encoding='utf-8'))
+        if 'skipped_colors' in details:
+            data['skippedColors'] = details['skipped_colors']
+
+
 def main():
     if len(sys.argv) < 2:
         raise ValueError('请从应用 launch 入口调用')
@@ -78,7 +87,11 @@ def main():
         return 0
     if sys.argv[2:3] == ['collect']:
         import collect1688
-        collect1688.run(sys.argv[3:])
+        directory = collect1688.run(sys.argv[3:])
+        if directory is not None:
+            result = dict(meta, ok=True)
+            add_materials(result, directory)
+            print(json.dumps(result, ensure_ascii=False))
         return 0
     parser = argparse.ArgumentParser(prog='media launch', allow_abbrev=False,
         description='归档与离线采集参数详见 archive --help、collect --help')
@@ -94,6 +107,7 @@ def main():
     parser.add_argument('--article')
     parser.add_argument('--project')
     parser.add_argument('--sku', action='append', default=[])
+    parser.add_argument('--skip-sku', action='append', default=[])
     parser.add_argument('--review-token')
     args = parser.parse_args(sys.argv[2:])
     if args.submit_only and (args.command != 'stock' or args.submit):
@@ -107,6 +121,8 @@ def main():
             parser.error('不允许重复指定 ' + flag)
     if args.article is not None and (args.command != 'product' or args.source != 'inspect'):
         parser.error('--article 仅限 product inspect 使用')
+    if args.skip_sku and (args.command, args.source) != ('product', 'bind'):
+        parser.error('--skip-sku 仅限 product bind，填充时自动沿用已绑定的跳过名单')
     if args.replace and (args.command != 'product' or args.source != 'bind'):
         parser.error('--replace 仅限 product bind 更新同一千帆 ID 的绑定')
     if args.command != 'product' and (args.id is not None or args.project is not None or args.sku):
@@ -114,7 +130,7 @@ def main():
     if args.command == 'info':
         if len(sys.argv) != 3:
             parser.error('info 不接受额外参数')
-        print(json.dumps(dict(meta, ok=True, stockSubmitOnly=True)))
+        print(json.dumps(dict(meta, ok=True, stockSubmitOnly=True, skipMissingSku=True)))
         return 0
     if not args.source or args.source.startswith('--'):
         parser.error('缺少链接、项目路径或商品操作')
@@ -134,8 +150,10 @@ def main():
         elif args.source == 'inspect':
             if args.execute or args.sku:
                 parser.error('inspect 仅读取商品，不支持 --execute 或 --sku')
-            if sum(value is not None for value in (args.id, args.article, args.project)) > 1:
-                parser.error('inspect 的 --id、--article、--project 只能选择一项')
+            if args.article is not None and (args.id is not None or args.project is not None):
+                parser.error('inspect 的 --article 不可和 --id 或 --project 同用')
+            if args.wait_new and args.id:
+                parser.error('inspect 已指定 --id，不能再使用 --wait-new')
             for flag, value in (('--article', args.article), ('--project', args.project)):
                 if value is not None:
                     if not value.strip() or value.startswith('--') or any(c in value for c in '\r\n\x00'):
@@ -145,7 +163,7 @@ def main():
             if not args.project or args.project.startswith('--'):
                 parser.error('bind 和 fill 需指定 --project')
             if args.source == 'bind' and (args.execute or not args.id or not args.sku):
-                parser.error('bind 需指定 --id 和各规格的 --sku，只读网页，不接受 --execute')
+                parser.error('bind 需指定 --id 和至少一个 --sku，只读网页，不接受 --execute')
             if bool(args.id) != bool(args.sku):
                 parser.error('fill 默认使用 product.json，手动指定时 --id 和 --sku 须同时提供')
             cmd.extend(['--project', args.project])
@@ -157,6 +175,12 @@ def main():
                     parser.error('规格必须唯一，格式为 规格名=main-001.png')
                 names.add(name)
                 cmd.extend(['--sku', pair])
+            for name in args.skip_sku:
+                if (not name or name != name.strip() or name.startswith('--') or not name.isprintable()
+                        or name in names):
+                    parser.error('跳过的规格须名称有效、唯一且未绑定规格图')
+                names.add(name)
+                cmd.extend(['--skip-sku', name])
             if args.replace:
                 cmd.append('--replace')
     elif args.command == 'stock':
@@ -207,9 +231,15 @@ def main():
             data.update(ok=False, status='review', error='小红书 AI 声明未核实，请保留原稿，不自动重填')
     if data.get('ok') and args.command == 'product' and args.source == 'fill' and args.execute:
         specs = data.get('product', {}).get('names', [])
-        if (not specs or not data.get('reviewToken') or data.get('enabledSpecs') != specs or data.get('submitted') is not False
+        skipped = data.get('skippedSpecs', [])
+        if (not isinstance(specs, list) or not isinstance(skipped, list)
+                or not all(isinstance(name, str) and name for name in specs + skipped)
+                or len(set(specs)) != len(specs) or len(set(skipped)) != len(skipped)
+                or not set(skipped) < set(specs)
+                or data.get('enabledSpecs') != [name for name in specs if name not in skipped]
+                or not data.get('reviewToken') or data.get('submitted') is not False
                 or data.get('status') != 'review' or data.get('pricesAndStockUnchanged') is not True):
-            data.update(ok=False, status='stopped', error='未确认全部规格已在编辑页开启且商品未提交')
+            data.update(ok=False, status='stopped', error='未确认有图规格开启、跳过规格关闭且商品未提交')
     if args.command == 'stock' and args.execute and not args.submit_only and data.get('archive'):
         source = Path(data['archive'])
         try:
@@ -219,7 +249,7 @@ def main():
                 raise ValueError('本次归档路径或编号异常')
             from contextlib import redirect_stdout
             with redirect_stdout(sys.stderr):
-                data['materials'] = str(collect(args.source, tempfile.gettempdir(), source, originals=source.parent))
+                add_materials(data, collect(args.source, tempfile.gettempdir(), source, originals=source.parent))
         except (OSError, ValueError, RecursionError, plistlib.InvalidFileException) as error:
             data.update(ok=False, materialError=str(error))
     elif args.command == 'stock' and args.execute and not args.submit_only and data.get('ok'):

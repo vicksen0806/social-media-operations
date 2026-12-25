@@ -74,7 +74,7 @@ def check_binding(folder, images):
     fields = {'product_id', '1688_id', 'qianfan_id', 'article_number'}
     if 'supplier_article' in data:
         fields.add('supplier_article')
-    require(isinstance(data, dict) and set(data) == fields | {'sku_images', 'sha256'},
+    require(isinstance(data, dict) and set(data) - {'skipped_specs'} == fields | {'sku_images', 'sha256'},
             'product.json 字段不完整或有多余字段')
     require(all(isinstance(data[k], str) and data[k] and data[k].strip() == data[k] for k in fields),
             '商品标识和货号必须为非空字符串')
@@ -96,6 +96,11 @@ def check_binding(folder, images):
         name and name.strip() == name and isinstance(file, str)
         and file.startswith('main-') and file in images for name, file in sku.items()),
         '规格须映射到本商品已有主图')
+    skipped = data.get('skipped_specs', [])
+    require(isinstance(skipped, list) and all(
+        isinstance(name, str) and name and name.strip() == name and name.isprintable()
+        for name in skipped) and len(set(skipped)) == len(skipped) and set(skipped).isdisjoint(sku),
+        '跳过的规格须名称有效、唯一且未绑定规格图')
     require(data['sha256'] == {name: value.hex() for name, value in images.items()},
             'product.json 与当前主图、详情图的文件名或 SHA-256 不符')
 

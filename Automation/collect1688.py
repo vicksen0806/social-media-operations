@@ -38,8 +38,14 @@ def extract(raw,oid):
         for val in v if isinstance(v,list) else [v]:
             url=image_url(val)
             if not url: continue
+            # Both structured SKU data and the rendered rows can contain previews.
+            tag=kind
+            if kind=='variant' and re.search(r'_(?:sum|b)\.jpg$',urlsplit(url).path,re.I):
+                preview=urlsplit(url)
+                add(preview._replace(path=preview.path.rsplit('_',1)[0]).geturl(),'variant',color)
+                tag='thumbnail'
             tags=images.setdefault(url,[])
-            if kind not in tags: tags.append(kind)
+            if tag not in tags: tags.append(tag)
             if color and url not in colors[color]: colors[color].append(url)
     def spec(k,v):
         if isinstance(k,str) and isinstance(v,(str,int,float)) and k.strip() and str(v).strip():
@@ -101,11 +107,8 @@ def extract(raw,oid):
             if not label: continue
             color=label.get_text(strip=True) or label.get('title','')
             img=row.select_one('img')
-            src=img.get('src') if img else None
-            if src and re.search(r'_(sum|b)\.jpg$',src):
-                add(re.sub(r'_(sum|b)\.jpg$','',src),'variant',color)
-                add(src,'thumbnail',color)
-            else: add(src,'variant',color)
+            sources=[img.get(k) for k in ('data-origin','data-original','data-lazyload-src','data-src','src')] if img else []
+            add(sources,'variant',color)
     for tag in soup.select('img'):
         path=' '.join(str(t.get('id',''))+' '+' '.join(t.get('class',[])) for t in [tag,*tag.parents])
         if re.search('recommend|related|similar|avatar|logo|icon|banner',path,re.I): continue
@@ -214,15 +217,21 @@ def collect(url,root,source=None,read=None,originals=None):
             name=f"preview-{len(data['previews'])+1:03d}.jpg"
             (out/name).write_bytes(b)
             data['previews'][u]=name
-    data['missing_colors']=[c for c,urls in data['colors'].items() if not any(u in data['files'] for u in urls)]
-    data['thumbnail_only']=[c for c,urls in data['colors'].items()
-        if c not in data['missing_colors'] and not any(u in data['files'] and 'thumbnail' not in data['images'][u] for u in urls)]
-    if data['thumbnail_only']: print('仅有规格缩略图，需对照详情图',data['thumbnail_only'])
+    data['missing_colors']=[]
+    data['thumbnail_only']=[]
+    data['skipped_colors']=[]
+    for color,urls in data['colors'].items():
+        available=[u for u in urls if u in data['files']]
+        if any('thumbnail' not in data['images'][u] for u in available): continue
+        data['thumbnail_only' if available else 'missing_colors'].append(color)
+        data['skipped_colors'].append(color)
     data['skipped']=max(0,len(queue)-60)
     if data['specs']: (out/'specs.txt').write_text('\n'.join(data['specs']),encoding='utf8')
     (out/'manifest.json').write_text(json.dumps(data,ensure_ascii=False,indent=2),encoding='utf8')
     print('候选图片',len(seen),'参数',len(data['specs']),'配色',list(data['colors']),'缺图',data['missing_colors'])
-    if not seen or not data['specs'] or not data['colors'] or data['missing_colors'] or data['skipped']:
+    if data['thumbnail_only']: print('仅有规格缩略图',data['thumbnail_only'])
+    if data['skipped_colors']: print('警告，以下规格缺少原图，跳过不上架',data['skipped_colors'])
+    if not seen or not data['specs'] or len(data['skipped_colors'])==len(data['colors']) or data['skipped']:
         raise ValueError('素材不全或页面动态加载，需要复核，未建档')
     print('候选已提取，须核对原图、款色及参数后再上新')
     return out
@@ -239,7 +248,7 @@ def run(argv=None):
     if source.suffix.lower()!='.webarchive' or source.is_symlink() or not source.is_file():
         raise ValueError('需要 .webarchive 文件')
     print('使用本地文件',source)
-    collect(args.url,args.root,source,originals=args.originals)
+    return collect(args.url,args.root,source,originals=args.originals)
 
 
 if __name__=='__main__':

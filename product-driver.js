@@ -52,7 +52,7 @@ function run(argv){
     const refresh=plan.newList||plan.refreshList
     const found=id?live(edit):[]
     check(found.length<=1,'重复编辑页，请保留一个')
-    // Only a previously verified, same-document editor can skip list navigation.
+    // First read of an existing editor requires an exact local source match.
     const reuse=found.length===1
     const home='https://ark.xiaohongshu.com/app-system/home'
     const sources=reuse?[]:refresh?live(list):[list,base+'list/shelf',base+'list',base+'list/all',home].flatMap(live)
@@ -166,7 +166,11 @@ function run(argv){
     ready(tab,edit,'document.querySelectorAll(".goods-variants .variant-value-compact").length>0')
     delay(.5)
     const act=(op,x)=>call(tab,op,x)
-    const info=act('start',{reuse,row:rows?rows[0]:null})
+    const skippedSpecs=plan.skippedSpecs||[]
+    const info=act('start',{reuse,row:rows?rows[0]:null,skippedSpecs,inspectOnly:!plan.folder&&!plan.execute,
+      recheckOpening:!!(plan.folder&&plan.article&&!plan.execute&&!plan.firstBinding),
+      initialInspect:!!(plan.firstBinding&&!plan.folder&&!plan.execute&&plan.id&&plan.article&&sourceTitle),
+      expectedTitle:sourceTitle,offerCode:alternate('A#'+plan.offerID)?'A#'+plan.offerID:null})
     out.product=info
     if(!reuse)check(info.code && info.code===rows[0].code && rows[0].title.includes(info.title),'货号或标题与列表不符')
     const initial=plan.newList||plan.firstBinding
@@ -179,10 +183,21 @@ function run(argv){
     if(!plan.folder)return JSON.stringify(Object.assign(out,{ok:true,status:'inspected'}))
     const sourceCode=plan.source.match(/(?:^|\n)\s*货号\s*[:：]\s*([^\n\r]+)/)
     check(sourceCode ? sourceCode[1].trim()===(plan.firstBinding?plan.article:(plan.supplierArticle||info.code)) : plan.source.includes(info.title),'档案缺少匹配的货号或商品标题')
-    check(JSON.stringify(info.names.slice().sort())===JSON.stringify(Object.keys(plan.sku).sort()),'规格必须逐一对应')
+    const mapped=Object.keys(plan.sku)
+    check(mapped.length&&Array.isArray(skippedSpecs)&&JSON.stringify(info.names.slice().sort())===
+      JSON.stringify(mapped.concat(skippedSpecs).sort()),'规格必须逐一对应，至少保留一项有图规格')
+    out.skippedSpecs=info.names.filter(n=>skippedSpecs.includes(n))
+    out.plannedEnabledSpecs=info.names.filter(n=>mapped.includes(n))
     check(plan.main.length<=10,'超过千帆主图上限')
     out.sku=plan.sku
     if(!plan.execute)return JSON.stringify(Object.assign(out,{ok:true,status:'checked'}))
+    if(info.needsImageSwitch){
+      out.current={group:'规格图',operation:'开启添加规格图'}
+      act('showImages',{execute:true})
+      info.skuImageCounts=wait(()=>act('imagesReady'),'未确认规格图上传区',45)
+      out.completed.push(out.current);delete out.current
+    }
+    check(info.names.every(n=>[0,1].includes(info.skuImageCounts[n])),'规格图片数量异常')
     function change(group,index,file,operation){
       out.current={group,index,file,operation}
       const name=file?plan.names[file]:''
@@ -210,17 +225,19 @@ function run(argv){
       for(let i=0;i<files.length;i++)change(group,i,files[i],i<info[group]?'替换':'添加')
       for(let i=info[group]-1;i>=files.length;i--)change(group,i,null,'删除')
     }
-    for(const name of info.names)change(name,0,plan.sku[name],'替换')
+    for(const name of out.plannedEnabledSpecs)change(name,0,plan.sku[name],info.skuImageCounts[name]?'替换':'添加')
     act('clear');delay(.6)
     out.enabledSpecs=[]
     for(const [index,name] of info.names.entries()){
-      out.current={group:'规格开关',index,name,operation:'上架'}
-      const result=act('shelfOn',{index,name})
+      const enable=out.plannedEnabledSpecs.includes(name)
+      const operation=enable?'上架':'下架'
+      out.current={group:'规格开关',index,name,operation}
+      const result=act(enable?'shelfOn':'shelfOff',{index,name})
       if(result==='requested'){
-        wait(()=>act('shelfRead',{index,name}),name+' 规格未切换至上架',25)
+        wait(()=>act('shelfRead',{index,name}),name+' 规格未切换至'+operation,25)
         out.completed.push(out.current)
-      }else check(result==='enabled','规格回执不明确')
-      out.enabledSpecs.push(name)
+      }else check(result===(enable?'enabled':'disabled'),'规格回执不明确')
+      if(enable)out.enabledSpecs.push(name)
       delete out.current
     }
     delay(.5);act('verify')

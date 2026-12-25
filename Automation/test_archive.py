@@ -121,6 +121,23 @@ class ArchiveCLI(unittest.TestCase):
         self.archive('--commit', success=False)
         self.assertEqual(self.folders(), [])
 
+    def test_skip_list_must_be_unique_disjoint_and_optional(self):
+        self.archive('--commit')
+        folder = self.root / '2612-BAG-001'
+        binding = dict(product_id=folder.name, article_number='TEST-10', qianfan_id='a'*24,
+                       sku_images={'红色':'main-001.png'},
+                       sha256={name: hashlib.sha256((folder/name).read_bytes()).hexdigest()
+                               for name in ('main-001.png','detail-001.png')})
+        binding['1688_id'] = OFFER
+        def verify(success, **changes):
+            (folder/'product.json').write_text(json.dumps(dict(binding,**changes)),encoding='utf-8')
+            self.call('BAG','--stage',str(folder),'--verify',folder.name,'--main','1','--details','1',success=success)
+        verify(True)
+        verify(True,skipped_specs=['蓝色','白色'])
+        verify(False,sku_images={},skipped_specs=['蓝色'])
+        for value in [None,{},['红色'],['蓝色','蓝色'],[' 蓝色'],[''],[123]]:
+            verify(False,skipped_specs=value)
+
     def test_binding_conflicts_with_original_source(self):
         self.archive('--commit')
         folder = self.root / '2612-BAG-001'

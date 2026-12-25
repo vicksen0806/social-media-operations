@@ -12,7 +12,11 @@ private struct EditorReply: Decodable, Sendable {
     }
     struct Step: Decodable, Sendable {
         let group: String
-        let index: Int
+        let index: Int?
+        var location: String {
+            guard let index else { return "（\(group)）" }
+            return group == "规格开关" ? "（规格开关第 \(index+1) 行）" : "（\(group) 第 \(index+1) 张）"
+        }
     }
     let id: String?
     let ok: Bool
@@ -37,6 +41,7 @@ struct ProductEditorView: View {
     @State private var images = [String]()
     @State private var details = 0
     @State private var mapping = [String:String]()
+    @State private var skipped = Set<String>()
     @State private var checked = false
     @State private var busy = false
     @State private var failed = false
@@ -47,7 +52,12 @@ struct ProductEditorView: View {
     private var current: EditorReply.Item? { items.first { $0.id == selected } }
     private var complete: Bool {
         guard let product, !product.names.isEmpty, folder != nil, details > 0 else { return false }
-        return product.names.allSatisfy { images.contains(mapping[$0] ?? "") }
+        return product.names.contains { !skipped.contains($0) }
+            && product.names.allSatisfy { skipped.contains($0) || images.contains(mapping[$0] ?? "") }
+    }
+
+    private var canFill: Bool {
+        complete && skipped == Set(saved?.skippedSpecs ?? [])
     }
 
     var body: some View {
@@ -133,17 +143,25 @@ struct ProductEditorView: View {
                             if let file = mapping[name], let folder {
                                 thumbnail(folder.appendingPathComponent(file),width:32)
                             }
-                            Picker(name, selection:Binding(get:{mapping[name] ?? ""},set:{ file in
-                                mapping[name] = file; invalidate()
+                            Picker(name, selection:Binding(get:{skipped.contains(name) ? "skip" : (mapping[name] ?? "")},set:{ file in
+                                if file == "skip" {
+                                    skipped.insert(name)
+                                    mapping[name] = nil
+                                } else {
+                                    skipped.remove(name)
+                                    mapping[name] = file
+                                }
+                                invalidate()
                             })) {
                                 Text("选择对应主图").tag("")
+                                Text("缺图，跳过不上架").tag("skip")
                                 ForEach(images,id:\.self) { Text($0).tag($0) }
                             }.labelsHidden().disabled(images.isEmpty).frame(width:160)
                         }
                     }
                 }
                 Divider()
-                Text("按编号替换主图、详情图及规格图，清空详情页描述并把全部规格开关设为「上架」。完成后停在 Safari，由你审核并提交。")
+                Text("缺图规格请选择「跳过不上架」并保存绑定。替换主图、详情图和有图规格图，清空详情页描述，开启有图规格并关闭跳过的规格。完成后停在 Safari，由你审核并提交。")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                 if !message.isEmpty {
                     HStack {
@@ -157,9 +175,9 @@ struct ProductEditorView: View {
                     Button(saved == nil ? "保存绑定" : "更新绑定") {
                         if saved == nil { fill(false, bind:true) } else { update = true }
                     }.disabled(!complete || (saved != nil && selected != saved?.itemID))
-                    Button("预检") { fill(false) }.disabled(!complete)
+                    Button("预检") { fill(false) }.disabled(!canFill)
                     Button("替换图片并清空描述") { confirm = true }
-                        .buttonStyle(.borderedProminent).disabled(!checked || !complete)
+                        .buttonStyle(.borderedProminent).disabled(!checked || !canFill)
                 }
             }.padding(10).frame(maxWidth:.infinity,alignment:.leading)
         }.disabled(working)
@@ -167,13 +185,13 @@ struct ProductEditorView: View {
             Button("取消",role:.cancel) {}
             Button("核对并更新") { fill(false,bind:true) }
         } message: {
-            Text("请确认全部主图、详情图和规格图无误。将重新记录图片校验值，不修改千帆商品。")
+            Text("请确认全部主图、详情图、规格图和跳过名单无误。将重新记录图片校验值，不修改千帆商品。")
         }
         .alert("在千帆编辑此商品？",isPresented:$confirm) {
             Button("取消",role:.cancel) {}
             Button("开始替换") { fill(true) }
         } message: {
-            Text("\(current?.title ?? "")\n\(current?.code ?? "") · \(folder?.lastPathComponent ?? "")\n主图 \(images.count) 张，详情图 \(details) 张，规格图 \(product?.names.count ?? 0) 张。将清空详情页描述，并把全部规格开关设为「上架」，不提交商品。")
+            Text("\(current?.title ?? "")\n\(current?.code ?? "") · \(folder?.lastPathComponent ?? "")\n主图 \(images.count) 张，详情图 \(details) 张，规格图 \((product?.names.count ?? 0) - skipped.count) 张。将清空详情页描述并开启有图规格，跳过并关闭 \(skipped.count) 个规格，不提交商品。")
         }
     }
 
@@ -185,14 +203,14 @@ struct ProductEditorView: View {
     }
 
     private func invalidate() { checked = false; failed = false; message = "" }
-    private func resetProduct() { invalidate(); product = nil; mapping = [:] }
+    private func resetProduct() { invalidate(); product = nil; mapping = [:]; skipped = [] }
     private func chooseFolder() {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true; panel.canChooseFiles = false
         panel.directoryURL = folder?.deletingLastPathComponent() ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Documents/Project/ecommerce-assets")
         panel.prompt = "选择商品目录"
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        invalidate(); mapping = [:]; saved = nil; folder = nil; images = []; details = 0
+        invalidate(); mapping = [:]; skipped = []; saved = nil; folder = nil; images = []; details = 0
         do {
             let files = try FileManager.default.contentsOfDirectory(atPath:url.path)
             let main = files.filter { $0.hasPrefix("main-") && $0.hasSuffix(".png") }.sorted()
@@ -219,7 +237,13 @@ struct ProductEditorView: View {
     private func fill(_ execute:Bool, bind:Bool = false) {
         guard complete, let folder, let product, !execute || checked else { return }
         var args = [bind ? "bind" : "fill","--id",selected,"--project",folder.path]
-        for name in product.names { args += ["--sku",name+"="+(mapping[name] ?? "")] }
+        for name in product.names {
+            if skipped.contains(name) {
+                if bind { args += ["--skip-sku",name] }
+            } else {
+                args += ["--sku",name+"="+(mapping[name] ?? "")]
+            }
+        }
         if bind && saved != nil { args.append("--replace") }
         if execute { args.append("--execute") }
         request(args,execute ? "正在替换，请勿切换 Safari 页面…" : "正在核对商品与素材…")
@@ -255,7 +279,7 @@ struct ProductEditorView: View {
                     return try JSONDecoder().decode(EditorReply.self,from:data)
                 }.value
                 guard reply.ok, reply.submitted == false else {
-                    let step = reply.current.map { $0.group == "规格开关" ? "（规格开关第 \($0.index+1) 行）" : "（\($0.group) 第 \($0.index+1) 张）" } ?? ""
+                    let step = reply.current?.location ?? ""
                     let partial = execute ? " 已完成 \(reply.completed?.count ?? 0) 步，请先核对编辑页。" : ""
                     throw DistributionError.message((reply.error ?? "未收到有效结果") + step + partial)
                 }
@@ -264,6 +288,7 @@ struct ProductEditorView: View {
                     if automatic {
                         items = [.init(id:selected,title:info.title,code:info.code)]
                         mapping = saved?.mapping ?? [:]
+                        skipped = Set(saved?.skippedSpecs ?? [])
                     }
                 }
                 switch reply.status {
@@ -288,12 +313,12 @@ struct ProductEditorView: View {
                             throw DistributionError.message("当前文件夹绑定的是其他商品，请更换文件夹。")
                         }
                     }
-                    message = "已精确匹配。请选择规格图，再保存绑定或预检。"
+                    message = "已精确匹配。请选择规格图，缺图的规格请选择跳过并保存绑定。"
                 case "checked":
                     checked = true
                     message = (automatic ? "自动匹配成功，" : "") + "预检通过。主图 \(product?.main ?? 0) → \(images.count) 张，详情图 \(product?.detail ?? 0) → \(details) 张。"
                 case "review":
-                    message = "已替换主图 \(reply.main ?? 0) 张、详情图 \(reply.detail ?? 0) 张及规格图，描述已清空，全部规格开关已设为「上架」。未提交，请在 Safari 审核。"
+                    message = "已替换主图 \(reply.main ?? 0) 张、详情图 \(reply.detail ?? 0) 张及规格图，描述已清空，已开启有图规格，跳过并关闭 \(skipped.count) 个规格。未提交，请在 Safari 审核。"
                 default: throw DistributionError.message("请核对千帆编辑页面。")
                 }
             } catch {

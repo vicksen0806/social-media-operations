@@ -3,7 +3,7 @@ const assert = require('node:assert/strict')
 const vm = require('node:vm')
 const source = require('node:fs').readFileSync(require('node:path').join(__dirname,'..','product-page.js'),'utf8')
 const names = ['杏色皇冠','米白色','紫色','棕色','蓝色','咖色']
-function fixture() {
+function fixture(hidden=false) {
   const node=(innerText='',children={})=>({
     innerText,offsetWidth:50,querySelectorAll:s=>children[s]||[],querySelector:s=>children[s]?.[0],
     contains:()=>false,closest:()=>null,scrollIntoView(){}
@@ -26,14 +26,67 @@ function fixture() {
     node('详情页描述\n0/500',{textarea:[{value:''}]})
   ]
   const variants=names.map(value=>Object.assign(node('',{input:[{value}]}),{parentElement:node('',{'.upload-list':[group]})}))
-  const document=node('',{'.FormItemLine':fields,'.goods-variants .variant-value-compact':variants})
+  const control=Object.assign(node(),{clicks:0,checked:false,type:'checkbox',getAttribute:()=>null})
+  control.click=()=>{control.clicks++; control.checked=true}
+  const lists=variants.map(v=>v.parentElement.querySelectorAll('.upload-list'))
+  if(hidden)lists.forEach(l=>l.pop())
+  const label=Object.assign(node('添加规格图',{'.d-switch,[role="switch"],input[type="checkbox"]':[control]}),
+    {childNodes:[{nodeType:3,textContent:'添加规格图'}],closest:()=>true})
+  const document=node('',{'.FormItemLine':fields,'.goods-variants .variant-value-compact':variants,'.goods-variants *':[label]})
   document.body=node('STATIQ的店')
   const window={}
   const page=vm.runInNewContext(source,{window,document,location:{origin:'https://ark.xiaohongshu.com',pathname:'/app-item/good/edit/abc'}})
-  const call=(op,index=0)=>page(op,{key:'k',id:'abc',index,name:names[index],row:{id:'abc',title:'包',code:'T1'}})
+  const call=(op,index=0,extra={})=>page(op,{key:'k',id:'abc',index,name:names[index],row:{id:'abc',title:'包',code:'T1'},...extra})
   function start(){call('start');window.__studioEdit.started=true}
-  return {rows,document,window,call,start}
+  return {rows,document,window,call,start,control,show:()=>lists.forEach(l=>l.push(group))}
 }
+test('skipped rows cannot receive an image or turn on, active skipped rows turn off once',()=>{
+  const {rows,call,window}=fixture()
+  call('start',0,{skippedSpecs:names.slice(0,2)})
+  window.__studioEdit.started=true
+  assert.throws(()=>call('begin',0,{group:names[0]}),/禁止修改/)
+  assert.throws(()=>call('shelfOn',1),/绑定不符/)
+  assert.equal(call('shelfOff',0),'disabled')
+  assert.equal(call('shelfOff',1),'requested')
+  assert.equal(call('shelfRead',1),true)
+  for(let i=2;i<names.length;i++){call('shelfOn',i);assert.equal(call('shelfRead',i),true)}
+  assert.equal(call('verify'),true)
+  assert.deepEqual(rows.map(r=>r.toggle.clicks),[0,1,1,1,1,1])
+  rows[1].cell.innerText='上架'
+  assert.throws(()=>call('verify'))
+})
+test('no eligible, duplicate or unknown skipped specs are rejected, disabled skipped rows may stay off',()=>{
+  const {rows,call}=fixture()
+  for(const skippedSpecs of [names,[names[1],names[1]],['unknown']])assert.throws(()=>call('start',0,{skippedSpecs}))
+  rows[0].toggle.disabled=true
+  call('start',0,{inspectOnly:true})
+  call('start',0,{skippedSpecs:[names[0]]})
+  assert.ok(rows.every(r=>!r.toggle.clicks))
+})
+test('hidden uploaders do not imply missing images, only execute may reveal once',()=>{
+  const {call,show,control}=fixture(true)
+  const info=call('start')
+  assert.ok(info.needsImageSwitch)
+  assert.ok(Object.values(info.skuImageCounts).every(n=>n===null))
+  assert.throws(()=>call('showImages'))
+  assert.equal(control.clicks,0)
+  call('showImages',0,{execute:true})
+  assert.throws(()=>call('showImages',0,{execute:true}))
+  assert.equal(call('imagesReady'),false)
+  show()
+  assert.equal(call('imagesReady')[names[0]],0)
+  assert.equal(control.clicks,1)
+})
+test('an unverified editor requires first inspection with matching title and article',()=>{
+  const {call,control,rows}=fixture(true)
+  const p={reuse:true,expectedTitle:'包',article:'T1',initialInspect:true}
+  for(const extra of [{initialInspect:false},{article:'T2'},{expectedTitle:'其他'}])
+    assert.throws(()=>call('start',0,{...p,...extra}))
+  call('start',0,p)
+  rows[0].stock.value='0'
+  assert.throws(()=>call('showImages',0,{execute:true}))
+  assert.equal(control.clicks,0)
+})
 test('preflight reads all six SKU states, only off rows receive one click, verify all',()=>{
   const {call,rows,window}=fixture()
   assert.deepEqual(Array.from(call('start').enabledSpecs),['米白色'])
@@ -72,4 +125,37 @@ test('delayed readback never triggers a second click',()=>{
   assert.throws(()=>call('shelfOn'))
   rows[0].cell.innerText='上架';assert.equal(call('shelfRead'),true)
   assert.equal(rows[0].toggle.clicks,1)
+})
+function revealFixture(){
+  const f=fixture(true)
+  const header={innerText:'颜色分类\n行号\n规格图\n售价\n*\n当前库存',offsetWidth:0}
+  const body=f.rows.slice()
+  f.rows.unshift(header)
+  for(const r of body)r.querySelectorAll('td').splice(2,0,{innerText:''},{innerText:''},{innerText:'99\n增\n减'})
+  f.call('start')
+  f.call('showImages',0,{execute:true})
+  f.show()
+  header.innerText='颜色分类\n*\n行号\n售价\n*\n当前库存'
+  for(const r of body)r.querySelectorAll('td').splice(2,1)
+  return {...f,body}
+}
+test('image-column relocation compares all stock cells and inputs and locks the new layout',()=>{
+  const f=revealFixture()
+  assert.equal(f.call('imagesReady')[names[0]],0)
+  f.body[1].stock.value='1'
+  assert.throws(()=>f.call('shelfOn'))
+  for(const change of [r=>r.price.value='1',r=>r.stock.value='0',r=>r.querySelectorAll('td')[3].innerText='98']){
+    const g=revealFixture()
+    change(g.body[0])
+    assert.throws(()=>g.call('imagesReady'))
+    assert.throws(()=>g.call('start',0,{reuse:true,recheckOpening:true}))
+  }
+})
+test('interrupted reveal requires a matching read-only check and never repeats the switch',()=>{
+  const {call,control}=revealFixture()
+  assert.throws(()=>call('start',0,{reuse:true}))
+  assert.throws(()=>call('start',0,{reuse:true,recheckOpening:true,skippedSpecs:[names[0]]}))
+  assert.ok(call('start',0,{reuse:true,recheckOpening:true}).reconciledImageSwitch)
+  assert.equal(call('start',0,{reuse:true}).needsImageSwitch,false)
+  assert.equal(control.clicks,1)
 })

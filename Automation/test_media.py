@@ -2,7 +2,7 @@
 import io
 import json
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stdout, redirect_stderr
 from unittest.mock import patch
 from types import SimpleNamespace
 
@@ -65,6 +65,45 @@ class Defaults(unittest.TestCase):
         cmd, code, _ = self.cli(['distribute','demo','--target','douyin:first'],dict(ok=True))
         self.assertNotIn('--declare-ai',cmd)
         self.assertEqual(code,0)
+
+    def test_skip_only_on_bind(self):
+        base = ['product','bind','--id','a'*24,'--project','demo']
+        mapped = base + ['--sku','红=main-001.png']
+        args = mapped + ['--skip-sku','蓝','--skip-sku','白']
+        self.assertEqual(self.cli(args,dict(ok=True))[0][2:], args)
+        inspect = ['product','inspect','--id','a'*24,'--project','demo']
+        self.assertEqual(self.cli(inspect,dict(ok=True))[0][2:],inspect)
+        for invalid in [base + ['--skip-sku','蓝'], mapped + ['--skip-sku','红'],
+                        args + ['--skip-sku','蓝'], mapped + ['--skip-sku',' 蓝'],
+                        ['product','fill','--project','demo','--skip-sku','蓝'],
+                        inspect + ['--skip-sku','蓝'], inspect + ['--wait-new']]:
+            with self.subTest(args=invalid), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.cli(invalid,dict(ok=True))
+
+    def test_skip_receipt(self):
+        args = ['product','fill','--project','demo','--execute']
+        receipt = dict(ok=True, product=dict(names=['红','蓝','白']), submitted=False,
+                       skippedSpecs=['蓝','白'], enabledSpecs=['红'], pricesAndStockUnchanged=True,
+                       status='review', reviewToken='token')
+        self.assertEqual(self.cli(args,receipt.copy())[1],0)
+        for changed in [dict(skippedSpecs=['蓝']),dict(skippedSpecs=['白','白','蓝']),
+                        dict(skippedSpecs=['蓝','黑']),dict(skippedSpecs=None),
+                        dict(enabledSpecs=['红','蓝']),dict(enabledSpecs=[],skippedSpecs=['红','蓝','白']),
+                        dict(pricesAndStockUnchanged=False),dict(submitted=True)]:
+            self.assertEqual(self.cli(args,dict(receipt,**changed))[1],1)
+
+    def test_collect_returns_manifest_skips(self):
+        with media.tempfile.TemporaryDirectory() as tmp:
+            for present in (False,True):
+                if present:
+                    (media.Path(tmp)/'manifest.json').write_text(json.dumps(dict(skipped_colors=['蓝'])))
+                out = io.StringIO()
+                with patch.object(media,'resolve',return_value=('tool','beta1','test')), \
+                     patch.object(media.sys,'argv',['media.py','/Tool','collect']), \
+                     patch('collect1688.run',return_value=tmp), redirect_stdout(out):
+                    self.assertEqual(media.main(),0)
+                data = json.loads(out.getvalue())
+                self.assertEqual(data.get('skippedColors'), ['蓝'] if present else None)
 
     def test_enabled_specs(self):
         for enabled in (['blue'],['blue','red']):

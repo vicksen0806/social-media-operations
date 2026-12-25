@@ -5,8 +5,8 @@ import AppKit
     media launch info | archive | collect | stock | product | distribute
     media launch product return --id ID --review-token TOKEN
     media stock URL [--submit | --submit-only] [--execute]
-    media product inspect [--id ID | --article CODE | --project DIR]
-    media product bind --project DIR --id ID --sku NAME=main-001.png [--sku ...] [--replace]
+    media product inspect [--id ID [--project DIR] | --article CODE | --project DIR]
+    media product bind --project DIR --id ID --sku NAME=main-001.png [--sku ...] [--skip-sku NAME ...] [--replace]
     media product fill --project DIR [--execute]
     media product fill --id ID --project DIR --sku NAME=main-001.png [--sku ...] [--execute]
     media distribute DIR --target PLATFORM:first|second [--target ...] [--declare-ai] [--execute]

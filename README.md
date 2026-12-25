@@ -81,7 +81,9 @@ python3 -B Tests/product-binding.py ./media
 
 ## 规格开关与小红书声明
 
-千帆 product fill 预检只读。执行换图并清空描述后，逐个匹配「价格及库存」规格行，仅开启仍为「下架」的开关。完成时 enabledSpecs 对应全部规格，价格、库存与其他表单数据按快照核对。遇到缺行、状态不明确或回读不一致则中止，不自动重跑。不提交商品，不点击列表上架。
+从 0.1.27 起，采集回执的 skippedColors 和 manifest.json 的 skipped_colors 标出缺原图或仅有缩略图的规格。核对原图及千帆的完整规格，在绑定时指定跳过项。后续填图会自动跳过并报告这些规格。库存为零或上传区隐藏均不足以判定缺图。全部缺图时停止。已知 ID 且尚未绑定时可用 product inspect --id "$ID" --project "$PROJECT" 只读核对现有编辑页的标题与货号。
+
+用 product bind 为每个有图规格传 --sku，为每个跳过项传 --skip-sku '规格原名'，两项均可重复。两组须无重叠且覆盖全部规格，至少保留一张对应图。product.json 的 skipped_specs 在旧档中默认为空。product fill 预检只读，核对 plannedEnabledSpecs 与 skippedSpecs。仅执行时按需开启「添加规格图」，只给有图项换图，清空描述，逐行开启有图项并关闭跳过项。回读 enabledSpecs 须与计划相同，价格和库存须保持不变。遇到缺行、状态不明确或回读不一致则中止，不自动重跑。不提交商品，不点击列表上架。
 
 「内容分发 → 通用设置」可勾选「笔记含AI合成内容（仅小红书）」。普通手动任务默认关闭，切换项目或清空时重置。勾选后图文、视频都在小红书内容设置中选择声明并回读，不能确认时保留草稿。CLI 8 的 distribute 支持 --declare-ai，需要至少一个小红书目标，其他平台忽略该声明。STATIQ 技能对小红书自动附加该选项，预检看 aiDeclarationTargets，执行后看 results 的 aiDeclarationVerified。声明与原创开关、文案及发布操作分开。
 

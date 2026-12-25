@@ -22,10 +22,21 @@ with tempfile.TemporaryDirectory() as tmp:
         run = subprocess.run([sys.argv[1],"product",action,"--project",str(p),*args],capture_output=True,text=True,timeout=8)
         assert run.returncode and message in json.loads(run.stdout)["error"], (run.stdout,run.stderr)
     reject("尚未绑定")
+    for extra in [("--skip-sku","红"),("--skip-sku","黑","--skip-sku","黑"),("--skip-sku"," 蓝")]:
+        reject("不支持提交","--id","a"*24,"--sku","红=main-001.png",*extra,action="bind")
+    reject("不支持提交","--id","a"*24,"--skip-sku","蓝",action="bind")
+    reject("不支持提交","--skip-sku","蓝")
+    reject("不支持提交","--new-list","--id","a"*24,action="inspect")
     binding.write_text("invalid")
     reject("无效")
     def write(**changes):
         binding.write_text(json.dumps(dict(data,**changes)))
+    for value in [None,{},["红"],["蓝","蓝"],[" 蓝"],[""],[123]]:
+        write(skipped_specs=value)
+        reject("无效")
+    write(skipped_specs=["蓝","白"])
+    reject("身份","--id","b"*24,action="inspect")
+    reject("规格图","--sku","黑=main-001.png")
     write(product_id="wrong")
     reject("目录编号")
     write(article_number="A2")
@@ -59,7 +70,7 @@ with tempfile.TemporaryDirectory() as tmp:
     info.write_text(original.replace("货号：A1","供应商货号：A1\n货号：A#12345"))
     write(article_number="A#12345")
     reject("规格图","--sku","蓝=main-001.png")
-    print("PASS 20 binding guard checks")
+    print("PASS 35 binding guard checks")
 
     spec = spec_from_file_location("archive", Path(__file__).resolve().parents[1]/'Automation/archive.py')
     archive = module_from_spec(spec)

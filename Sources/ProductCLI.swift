@@ -10,13 +10,14 @@ enum ProductCLI {
     }
 
     static func perform(_ args: [String]) throws -> (Data, Int32) {
-        let invalid = DistributionError.message("product inspect [--id ID | --article CODE | --project DIR] 或 product fill --id ID --project DIR --sku 规格=main-001.png [--execute]。不支持提交。")
+        let invalid = DistributionError.message("product inspect [--id ID [--project DIR] | --article CODE | --project DIR] 或 product bind --id ID --project DIR --sku 规格=main-001.png [--skip-sku 规格]，再 product fill --project DIR [--execute]。不支持提交。")
         guard let action = args.first, ["fill","inspect","bind","return"].contains(action) else { throw invalid }
         var rest = args.dropFirst(), id = "", path = "", execute = false
         var article = "", reviewToken = ""
         var replace = false, newList = false, refreshList = false
         var pendingSource: String?
         var sku = [String:String]()
+        var skippedSpecs = [String]()
         while let flag = rest.popFirst() {
             if flag == "--refresh-list", action == "inspect", !refreshList { refreshList = true; continue }
             if flag == "--new-list", action == "inspect", !newList { newList = true; continue }
@@ -28,6 +29,8 @@ enum ProductCLI {
             case "--review-token" where action == "return" && reviewToken.isEmpty && value.utf8.count <= 160: reviewToken = value
             case "--article" where action == "inspect" && article.isEmpty: article = value
             case "--project" where path.isEmpty: path = value
+            case "--skip-sku" where action == "bind":
+                skippedSpecs.append(value)
             case "--sku":
                 let pair = value.components(separatedBy: "=")
                 guard pair.count == 2, !pair[0].isEmpty, sku[pair[0]] == nil else { throw invalid }
@@ -48,15 +51,18 @@ enum ProductCLI {
             if action == "fill", let saved {
                 if id.isEmpty { id = saved.itemID }
                 if sku.isEmpty { sku = saved.mapping }
+                skippedSpecs = saved.skippedSpecs
             } else if action == "fill", id.isEmpty || sku.isEmpty {
                 throw DistributionError.message("此目录尚未绑定，请先选择商品和对应规格图并保存绑定。")
             }
         }
         if action == "inspect" {
-            guard !newList || !path.isEmpty, [id,article,path].filter({ !$0.isEmpty }).count <= 1 else { throw invalid }
+            guard !newList || (!path.isEmpty && id.isEmpty),
+                  article.isEmpty || (id.isEmpty && path.isEmpty) else { throw invalid }
             if !path.isEmpty {
                 if let record = try ProductBinding.read(directory) {
                     guard !newList else { throw DistributionError.message("已有绑定，禁止按新品刷新。") }
+                    guard id.isEmpty || id == record.itemID else { throw DistributionError.message("商品 ID 与绑定身份不符。") }
                     id = record.itemID
                     article = record.article
                 } else {
@@ -64,7 +70,7 @@ enum ProductCLI {
                     guard let code = ProductBinding.articleNumber(source) else {
                         throw DistributionError.message("档案缺少唯一货号，请输入商品 ID 或货号。")
                     }
-                    if newList { pendingSource = source }
+                    if newList || !id.isEmpty { pendingSource = source }
                     article = code
                 }
             }
@@ -84,12 +90,13 @@ enum ProductCLI {
                 plan["refreshList"] = true
             }
             if let source = pendingSource {
-                plan["newList"] = true
+                plan[newList ? "newList" : "firstBinding"] = true
                 plan["source"] = source
                 plan["offerID"] = try ProductBinding.offerNumber(source)
             }
         } else {
-            guard !path.isEmpty, !id.isEmpty, !sku.isEmpty else { throw invalid }
+            guard !path.isEmpty, !id.isEmpty, ProductBinding.validSpecs(sku,skipping:skippedSpecs) else { throw invalid }
+            plan["skippedSpecs"] = skippedSpecs
             let dir = URL(fileURLWithPath:path,isDirectory:true)
             let files = try FileManager.default.contentsOfDirectory(atPath: dir.path)
             var names = [String:String](), hashes = [String:String]()
@@ -121,7 +128,7 @@ enum ProductCLI {
             plan["source"] = source
             if saved != nil || action == "bind" {
                 let record = try ProductBinding.make(dir,source:source,id:id,sku:sku,hashes:hashes,
-                    platformArticle:saved?.article)
+                    skippedSpecs:skippedSpecs,platformArticle:saved?.article)
                 try saved?.verify(record,allowRemap:replace)
                 candidate = record
                 plan["article"] = record.article
@@ -142,7 +149,7 @@ enum ProductCLI {
                 throw DistributionError.message("商品来源或绑定已变化，请重新核对。")
             }
         }
-        if newList || candidate != nil { try checkSnapshot() }
+        if pendingSource != nil || candidate != nil { try checkSnapshot() }
         let proc = Process(), pipe = Pipe()
         proc.executableURL = URL(fileURLWithPath:"/usr/bin/osascript")
         proc.arguments = ["-l","JavaScript",script.path,String(decoding:try JSONSerialization.data(withJSONObject:plan),as:UTF8.self), script.deletingLastPathComponent().appendingPathComponent("product-page.js").path]
@@ -153,8 +160,21 @@ enum ProductCLI {
         guard proc.terminationStatus == 0, let result = try JSONSerialization.jsonObject(with:data) as? [String:Any] else {
             throw DistributionError.message("千帆操作中断，请核对页面")
         }
-        if action == "bind", let candidate, result["ok"] as? Bool == true,
-           result["status"] as? String == "checked", result["submitted"] as? Bool == false {
+        if (action == "bind" || action == "fill"), result["ok"] as? Bool == true {
+            guard result["id"] as? String == id, result["submitted"] as? Bool == false,
+                  result["status"] as? String == (execute ? "review" : "checked"),
+                  let product = result["product"] as? [String:Any],
+                  let specs = product["names"] as? [String],
+                  specs.count == sku.count + skippedSpecs.count,
+                  Set(specs) == Set(sku.keys).union(skippedSpecs),
+                  result["sku"] as? [String:String] == sku,
+                  let skipped = result["skippedSpecs"] as? [String],
+                  skipped.count == skippedSpecs.count, Set(skipped) == Set(skippedSpecs),
+                  !execute || result["enabledSpecs"] as? [String] == specs.filter({ sku[$0] != nil }) else {
+                throw DistributionError.message("商品或规格回执异常，请保留现场并核对编辑页。")
+            }
+        }
+        if action == "bind", let candidate, result["ok"] as? Bool == true {
             try checkSnapshot()
             guard result["id"] as? String == id,
                   let product = result["product"] as? [String:Any],
@@ -163,7 +183,7 @@ enum ProductCLI {
                 throw DistributionError.message("千帆商品 ID 或货号回执异常，未写入绑定。")
             }
             let confirmed = try ProductBinding.make(directory,source:source,id:id,sku:sku,
-                                                    hashes:candidate.hashes,platformArticle:code)
+                                                    hashes:candidate.hashes,skippedSpecs:skippedSpecs,platformArticle:code)
             try saved?.verify(confirmed,allowRemap:replace)
             try confirmed.save(directory, previous:saved)
             var reply = result
