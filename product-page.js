@@ -78,8 +78,11 @@
   const tableRows=all('tr',prices)
   const liveRows=tableRows.filter(row=>visible(row)&&all('input',row).length)
   check(liveRows.length===names.length,'价格及库存行数与规格不符，请检查筛选或分页')
+  // The first data cell is the single variant value. A row number or
+  // inventory cell can have exactly the same text as a numeric SKU.
+  const skuRows=liveRows.map(row=>({row,value:all('td',row)[0]}))
   const switches=names.map(name=>{
-    const row=one(liveRows.filter(r=>all('td',r).some(td=>text(td)===name)),name+' 规格行')
+    const {row,value}=one(skuRows.filter(r=>r.value&&(text(r.value)===name||text(r.value)===name+'\n启用')),name+' 规格行')
     const cells=all('td',row), cell=cells[cells.length-1]
     const label=text(cell)
     check(label==='上架'||label==='下架',name+' 上下架状态不明确')
@@ -90,8 +93,11 @@
     const aria=cell.querySelector('[aria-checked]')?.getAttribute('aria-checked')
     const on=label==='上架'
     check((!input||input.checked===on)&&(aria==null||aria===String(on)),name+' 开关与文字不一致')
-    check((op==='start'&&p.inspectOnly===true)||on===enabled.includes(name)||(!input?.disabled&&!target.disabled&&!target.closest('[aria-disabled="true"],.d-switch-disabled,.is-disabled,[disabled]')),name+' 规格无法切换')
-    return {name,row,cell,target,on}
+    const lock=target.closest('[aria-disabled="true"],.d-switch-disabled,.is-disabled,[disabled]')
+    const locked=!!(input?.disabled||target.disabled||lock)
+    check(text(value)===name||(locked&&!on&&!names.includes(text(value))),'规格列有未核实的操作')
+    check((op==='start'&&p.inspectOnly===true)||on===enabled.includes(name)||!locked,name+' 规格无法切换')
+    return {name,row,cell,target,on,locked,lock}
   })
   check(new Set(switches.map(s=>s.row)).size===names.length,'规格行重复')
   const shelf=switches.map(s=>s.on)
@@ -118,7 +124,26 @@
   const imageSwitch=()=>{
     const labels=all('.goods-variants *').filter(e=>visible(e)&&
       Array.from(e.childNodes).some(n=>n.nodeType===3&&n.textContent.trim()==='添加规格图'))
-    let box=one(labels,'添加规格图标签')
+    // Empty spec groups can also have an image switch. Only use a group
+    // containing every checked variant and exactly one matching label.
+    const owned=labels.length<=1?labels:labels.filter(label=>{
+      for(let parent=label;parent&&parent.closest('.goods-variants');parent=parent.parentElement){
+        if(labels.some(other=>other!==label&&parent.contains(other)))return false
+        if(variants.every(([,value])=>parent.contains(value)))return true
+      }
+      return false
+    })
+    if(owned.length!==1){
+      const groups=labels.map(label=>{
+        const trail=[]
+        for(let e=label;e&&e.closest('.goods-variants')&&trail.length<8;e=e.parentElement){
+          trail.push([e.tagName,String(e.className||'').slice(0,48),all('.variant-value-compact',e).length,all('.d-switch',e).length])
+        }
+        return trail
+      })
+      throw Error('添加规格图标签无法唯一匹配 '+names.length+' 个规格 '+JSON.stringify(groups))
+    }
+    let box=owned[0]
     for(let i=0;i<6&&box&&box.closest('.goods-variants');i++,box=box.parentElement){
       const list=all('.d-switch,[role="switch"],input[type="checkbox"]',box)
       if(!list.length)continue
@@ -156,12 +181,26 @@
       e.dispatchEvent(new MouseEvent(type,{bubbles:type==='mouseover'||type==='mouseout'}))
   }
   if(op==='start'){
-    check(!all('.material-space-drawer,.material-upload-drawer').some(visible),'已有图片面板打开')
+    // Use the ID column, not an unrelated barcode or the product ID.
+    const header=tableRows.filter(r=>!liveRows.includes(r)).map(text).join('').replace(/\s+/g,'')
+    const known=/规格ID条形码商家编码上下架$/i.test(header)
+    const ids=switches.map(s=>{
+      const cells=all('td',s.row)
+      const id=known&&cells.length>=5?text(cells[cells.length-4]):''
+      return /^[0-9a-f]{24}$/i.test(id)?id.toLowerCase():''
+    })
+    const unverified=names.filter((_,i)=>!ids[i]||ids.lastIndexOf(ids[i])!==ids.indexOf(ids[i]))
+    if(p.requireSkuID&&!p.inspectOnly)check(!enabled.some(n=>unverified.includes(n)),'入选规格 ID 缺失、重复或无法核实，跳过绑定及编辑')
+    check(!all('.material-space-drawer,.material-upload-drawer,[role="dialog"],.d-modal,.d-popconfirm').some(visible),'已有图片面板或弹窗打开')
     if(hidden)check(!imageSwitch().on,'规格图已开启但上传区未就绪')
     const data=snapshot()
     const previous=window.__studioEdit
     const resume=!!(p.reuse&&previous?.opening)
-    if(resume){
+    const preserved=!!previous?.sizeChange
+    if(preserved){
+      check(p.reuse&&p.initialInspect&&p.inspectOnly&&!previous.started&&p.expectedTitle===title&&
+        code===p.article&&previous.names===JSON.stringify(names),'规格已调整，保留未提交原页')
+    }else if(resume){
       // Only a preflight may reconcile an interrupted reveal, before any image operation.
       check(p.recheckOpening&&!previous.group&&previous.started&&!hidden&&imageSwitch().on&&
         previous.names===JSON.stringify(names)&&JSON.stringify(previous.shelf)===JSON.stringify(shelf)&&
@@ -182,9 +221,15 @@
     }else{
       check(p.row?.id===p.id && code && title && code===p.row.code && p.row.title.includes(title),'编辑页与搜索结果不一致')
     }
-    window.__studioEdit={key:p.key,description:desc.value,fixed,shelf,names:JSON.stringify(names),expected:data,
+    if(!preserved)window.__studioEdit={key:p.key,description:desc.value,fixed,shelf,names:JSON.stringify(names),expected:data,
       skippedSpecs:skipped,thumbnails:hidden?JSON.stringify(thumbnails()):null}
-    return {title,code,names,enabledSpecs:names.filter((_,i)=>shelf[i]),main:data.main.length,detail:data.detail.length,
+    const blocked=switches.filter(s=>s.locked)
+    const first=blocked[0]
+    const disabledInfo=!p.inspectOnly?{}:{
+      dimensions:all('.goods-variants .variant-info').filter(visible).map(e=>text(e).split('\n')[0]),
+      disabledSpecs:blocked.map(s=>s.name),unverifiedSpecs:unverified,preservedChanges:preserved,
+      firstDisabled:first?{name:first.name,cells:all('td',first.row).slice(0,2).map(c=>text(c).slice(0,64))}:null}
+    return {title,code,names,...disabledInfo,enabledSpecs:names.filter((_,i)=>shelf[i]),main:data.main.length,detail:data.detail.length,
       description:desc.value.length,needsImageSwitch:hidden,reconciledImageSwitch:resume,skuImageCounts:sizes(data),
       rowImageCounts:Object.fromEntries(thumbnails().map((images,i)=>[names[i],images.filter(Boolean).length||null]))}
   }

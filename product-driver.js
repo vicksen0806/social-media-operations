@@ -90,6 +90,8 @@ function run(argv){
     const sourceTitle=titleLine.replace(prefix,'').replace(/\s*-\s*阿里巴巴$/,'').trim()
     const titleMatches=title=>!!sourceTitle&&title.trim()===sourceTitle
     const alternate=code=>/^[1-9][0-9]{0,19}$/.test(plan.offerID)&&code==='A#'+plan.offerID
+    const missingArticle=sourceLines.some(x=>/^供应商货号[：:]\s*原网页未列出$/.test(x))
+    if(missingArticle)check(alternate(plan.article)&&sourceTitle,'供应商未列货号，须按完整来源编号和标题核验')
     let rows,tab
     out.reusedEditor=reuse
     if(reuse){
@@ -167,18 +169,30 @@ function run(argv){
     delay(.5)
     const act=(op,x)=>call(tab,op,x)
     const skippedSpecs=plan.skippedSpecs||[]
-    const info=act('start',{reuse,row:rows?rows[0]:null,skippedSpecs,inspectOnly:!plan.folder&&!plan.execute,
+    const info=act('start',{reuse,row:rows?rows[0]:null,skippedSpecs,requireSkuID:true,inspectOnly:!plan.folder&&!plan.execute,
       recheckOpening:!!(plan.folder&&plan.article&&!plan.execute&&!plan.firstBinding),
       initialInspect:!!(plan.firstBinding&&!plan.folder&&!plan.execute&&plan.id&&plan.article&&sourceTitle),
       expectedTitle:sourceTitle,offerCode:alternate('A#'+plan.offerID)?'A#'+plan.offerID:null})
     out.product=info
+    const colors=sourceLines.filter(x=>/^颜色[：:]/.test(x)).flatMap(x=>x.slice(3).split(/[、,，]/)).map(x=>x.trim())
+    if(missingArticle){
+      check(alternate(info.code)&&titleMatches(info.title),'平台货号或标题与来源不符')
+      out.supplierArticleMissing=true
+      out.specsMatch=colors.length>0&&JSON.stringify(Array.from(new Set(colors)).sort())===JSON.stringify(info.names.slice().sort())
+      if(plan.folder)check(out.specsMatch,'供应商未列货号且平台规格不完全一致，跳过绑定与编辑')
+    }
+    const split=colors.filter(n=>/[;；]/.test(n)&&!info.names.includes(n)&&info.names.includes(n.split(/[;；]/)[0]))
+    if(split.length){
+      out.possibleSplitSpecs=Array.from(new Set(split))
+      check(!plan.folder,'来源规格含分号且平台只保留前半段，跳过绑定与商品编辑')
+    }
     if(!reuse)check(info.code && info.code===rows[0].code && rows[0].title.includes(info.title),'货号或标题与列表不符')
     const initial=plan.newList||plan.firstBinding
     if(plan.article)check(plan.article===info.code||(initial&&alternate(info.code)),'绑定货号与商品不一致')
     if(initial){
       check(titleMatches(info.title),'商品标题与来源不符')
-      out.matchedBy=info.code===plan.article?'article':'offerID'
-      out.supplierArticle=plan.article
+      out.matchedBy=!missingArticle&&info.code===plan.article?'article':'offerID'
+      if(!missingArticle)out.supplierArticle=plan.article
     }
     if(!plan.folder)return JSON.stringify(Object.assign(out,{ok:true,status:'inspected'}))
     const sourceCode=plan.source.match(/(?:^|\n)\s*货号\s*[:：]\s*([^\n\r]+)/)

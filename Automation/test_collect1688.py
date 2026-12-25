@@ -59,6 +59,56 @@ class Intake(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'缺少主页面'):
                 collect(URL,root,path)
 
+    def test_embedded_heif_under_jpeg_url(self):
+        base='https://img.alicdn.com/imgextra/i1/'
+        images={base+brand+'.jpg':struct.pack('>I',20)+b'ftyp'+brand.encode()+bytes(128)
+                for brand in ('heic','heix','hevc','hevx','mif1','msf1','isom')}
+        images[base+'short.jpg']=images[base+'heic.jpg'][:127]
+        page=PAGE+'<div class="detail-desc">'+''.join(f'<img src="{u}">' for u in images)+'</div>'
+        archive={'WebMainResource':{'WebResourceURL':URL,'WebResourceData':page.encode()},
+                 'WebSubresources':[{'WebResourceURL':u,'WebResourceData':b}
+                                    for u,b in {**images,'https://cbu01.alicdn.com/a.png':png(1)}.items()]}
+        with tempfile.TemporaryDirectory() as root:
+            path=Path(root)/'heif.webarchive'
+            path.write_bytes(plistlib.dumps(archive,fmt=plistlib.FMT_BINARY))
+            out=collect(URL,root,path,read=lambda _:self.fail('unexpected network'))
+            data=json.loads((out/'manifest.json').read_text())
+            for url,raw in images.items():
+                if url.endswith(('isom.jpg','short.jpg')):
+                    self.assertIn(url,data['errors'])
+                    continue
+                f=out/data['files'][url]
+                self.assertEqual(f.suffix,'.heif' if url.endswith(('mif1.jpg','msf1.jpg')) else '.heic')
+                self.assertEqual(f.read_bytes(),raw)
+            out=collect(URL,root,read=lambda u:page.encode() if u==URL.split('?')[0] else images.get(u,read(u)))
+            self.assertTrue(images.keys() <= json.loads((out/'manifest.json').read_text())['errors'].keys())
+
+    def test_archive_with_many_details(self):
+        base='https://cbu01.alicdn.com/'
+        variants=[f'{base}sku-{i}.png' for i in range(12)]
+        details=[f'{base}detail-{i}.png' for i in range(52)]
+        rows=''.join(f'<img data-color="款{i}" src="{u}">' for i,u in enumerate(variants))
+        page=f'<div class="sku">{rows}</div>'+PAGE[PAGE.index('<table>'):]
+        page+='<div class="detail-desc">'+''.join(f'<img src="{u}">' for u in details)+'</div>'
+        archive={'WebMainResource':{'WebResourceURL':URL,'WebResourceData':page.encode()},
+                 'WebSubresources':[{'WebResourceURL':u,'WebResourceData':png(i)}
+                                     for i,u in enumerate(variants+details,1)]}
+        with tempfile.TemporaryDirectory() as root:
+            path=Path(root)/'many.webarchive'
+            path.write_bytes(plistlib.dumps(archive,fmt=plistlib.FMT_BINARY))
+            out=collect(URL,root,path,read=lambda _:self.fail('unexpected network'))
+            data=json.loads((out/'manifest.json').read_text())
+            self.assertEqual(data['skipped'],0)
+            self.assertEqual(data['skipped_colors'],[])
+            self.assertEqual(list(data['colors'].values()),[[u] for u in variants])
+            self.assertEqual([u for u in data['files'] if 'detail' in data['images'][u]],details)
+            self.assertEqual(len(list(out.glob('candidate-*.png'))),64)
+            extra=''.join(f'<img src="{base}extra-{i}.png">' for i in range(193))
+            archive['WebMainResource']['WebResourceData']=(page+f'<div class="detail-desc">{extra}</div>').encode()
+            path.write_bytes(plistlib.dumps(archive,fmt=plistlib.FMT_BINARY))
+            with self.assertRaisesRegex(ValueError,'257 张超过上限 256 张'):
+                collect(URL,root,path)
+
     def test_missing(self):
         with tempfile.TemporaryDirectory() as root:
             out=collect(URL,root,read=lambda u:b'<html>' if u.endswith('a.png') else read(u))

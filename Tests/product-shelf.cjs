@@ -3,7 +3,8 @@ const assert = require('node:assert/strict')
 const vm = require('node:vm')
 const source = require('node:fs').readFileSync(require('node:path').join(__dirname,'..','product-page.js'),'utf8')
 const names = ['杏色皇冠','米白色','紫色','棕色','蓝色','咖色']
-function fixture(hidden=false) {
+function fixture(hidden=false,namesOverride=names) {
+  const names=namesOverride
   const node=(innerText='',children={})=>({
     innerText,offsetWidth:50,querySelectorAll:s=>children[s]||[],querySelector:s=>children[s]?.[0],
     contains:()=>false,closest:()=>null,scrollIntoView(){}
@@ -40,6 +41,58 @@ function fixture(hidden=false) {
   function start(){call('start');window.__studioEdit.started=true}
   return {rows,document,window,call,start,control,show:()=>lists.forEach(l=>l.push(group))}
 }
+test('unverified SKU identities are reported and never enabled or bound',()=>{
+  const f=fixture(true,['主款','B','8'])
+  const opts={requireSkuID:true}
+  const data=f.document.querySelectorAll('.FormItemLine')[2].querySelectorAll('tr')
+  f.rows=data.slice()
+  data.unshift({offsetWidth:0,innerText:'颜色分类\n行号\n规格ID\n条形码\n商家编码\n上下架'})
+  for(const [i,r] of f.rows.entries()){
+    r.querySelectorAll('td').splice(2,0,{innerText:i===1?'a'.repeat(24):'-'},{innerText:''},{innerText:''})
+  }
+  const missing=f.rows[0]
+  missing.toggle.disabled=true
+  missing.querySelectorAll('td')[0].innerText+='\n启用'
+  const info=f.call('start',0,{...opts,inspectOnly:true})
+  assert.deepEqual([...info.unverifiedSpecs],['主款','8'])
+  assert.deepEqual([...info.disabledSpecs],['主款'])
+  assert.throws(()=>f.call('start',0,{...opts,skippedSpecs:['主款']}),/规格 ID/)
+  f.call('start',0,{...opts,skippedSpecs:['主款','8']})
+  f.rows[2].querySelectorAll('td')[2].innerText='a'.repeat(24)
+  assert.throws(()=>f.call('start',0,{...opts,skippedSpecs:['主款','8']}),/规格 ID/)
+  assert.equal(f.control.clicks,0)
+})
+test('a previously changed dimension allows only identity-checked inspection without resetting the baseline',()=>{
+  const f=fixture(true)
+  f.call('start')
+  const previous=f.window.__studioEdit
+  previous.sizeChange={}
+  const opts={reuse:true,expectedTitle:'包',initialInspect:true,inspectOnly:true,article:'T1'}
+  assert.throws(()=>f.call('start',0,{...opts,inspectOnly:false}))
+  assert.throws(()=>f.call('start',0,{...opts,article:'T2'}))
+  assert.equal(f.call('start',0,opts).preservedChanges,true)
+  assert.equal(f.window.__studioEdit,previous)
+})
+test('numeric SKU matches the first column only even when a different row number matches',()=>{
+  const ns=['基础款','6','7','8','12','蓝色','16','17','19']
+  const {rows,call,window}=fixture(false,ns)
+  const target=rows[1]
+  rows.reverse()
+  const info=call('start',0,{skippedSpecs:ns.slice(1)})
+  assert.deepEqual(Array.from(info.enabledSpecs),['6'])
+  window.__studioEdit.started=true
+  assert.equal(call('shelfOff',1),'requested')
+  assert.equal(call('shelfRead',1),true)
+  assert.ok(rows.every(r=>r.toggle.clicks===(r===target?1:0)))
+})
+test('row numbers never substitute for missing or duplicated numeric SKU values',()=>{
+  for(const value of ['other','基础款']){
+    const {rows,call}=fixture(true,['基础款','2','3','4','5','6','7','8','9'])
+    rows[1].querySelectorAll('td')[0].innerText=value
+    assert.throws(()=>call('start'),/规格行/)
+    assert.ok(rows.every(r=>!r.toggle.clicks))
+  }
+})
 test('skipped rows cannot receive an image or turn on, active skipped rows turn off once',()=>{
   const {rows,call,window}=fixture()
   call('start',0,{skippedSpecs:names.slice(0,2)})
@@ -76,6 +129,33 @@ test('hidden uploaders do not imply missing images, only execute may reveal once
   show()
   assert.equal(call('imagesReady')[names[0]],0)
   assert.equal(control.clicks,1)
+})
+test('an empty dimension cannot capture the switch for an occupied dimension',()=>{
+  const f=fixture(true)
+  const labels=f.document.querySelectorAll('.goods-variants *')
+  const original=labels[0]
+  const other={...original,querySelectorAll:()=>[]}
+  labels.unshift(other)
+  assert.throws(()=>f.call('start'),/无法唯一匹配/)
+  const variants=f.document.querySelectorAll('.goods-variants .variant-value-compact')
+  const boxes=variants.map(v=>v.parentElement)
+  original.parentElement={closest:()=>true,contains:v=>boxes.includes(v)}
+  f.call('start')
+  assert.equal(f.control.clicks,0)
+  f.call('showImages',0,{execute:true})
+  assert.equal(f.control.clicks,1)
+})
+test('read-only inspection identifies a disabled combination without enabling it',()=>{
+  const f=fixture(true)
+  f.rows[0].toggle.disabled=true
+  f.rows[0].querySelectorAll('td').splice(1,0,{innerText:'L;\n启用'})
+  const result=f.call('start',0,{inspectOnly:true})
+  assert.equal(result.disabledSpecs.length,1)
+  assert.equal(result.firstDisabled.name,names[0])
+  assert.equal(result.firstDisabled.cells[1],'L;\n启用')
+  assert.throws(()=>f.call('start'),/规格无法切换/)
+  assert.ok(f.rows.every(r=>!r.toggle.clicks))
+  assert.equal(f.control.clicks,0)
 })
 test('an unverified editor requires first inspection with matching title and article',()=>{
   const {call,control,rows}=fixture(true)

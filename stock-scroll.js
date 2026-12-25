@@ -13,8 +13,17 @@
     !['srcset','data-origin','data-original','data-lazyload-src','data-src'].some(k=>img.getAttribute(k))
   const overlays=new Set(nodes.filter(mappedPixel))
   const images=nodes.filter(img=>!overlays.has(img))
-  const urls=images.map(img=>img.currentSrc||img.src)
-  const signature=JSON.stringify(urls)
+  // A legacy Alibaba ibank link can be displayed by Safari while its DOM
+  // attribute still uses HTTP. Preserve the exact object path, never load HTTP.
+  const legacy=[]
+  const urls=images.map((img,index)=>{
+    const src=img.currentSrc||img.src
+    if(!/^http:\/\/(?:(?:img\.china\.alibaba\.com|cbu\d{2}\.alicdn\.com)\/img\/ibank|img\.alicdn\.com\/imgextra)\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_!-]+\.(?:jpe?g|png|webp)(?:_[A-Za-z0-9_-]+\.(?:jpe?g|png|webp))?$/i.test(src))return src
+    const url=src.replace(/^http:\/\/img\.china\.alibaba\.com\//i,'https://cbu01.alicdn.com/').replace(/^http:/i,'https:')
+    legacy.push({index,url,width:img.naturalWidth,height:img.naturalHeight})
+    return url
+  })
+  const signature=JSON.stringify(legacy.length?{urls,legacy}:urls)
   // Only the in-page section counts. The sticky navigation repeats its title.
   const description=document.querySelector('#description')
   const title=document.querySelector('#sameProduct .common-title')
@@ -73,6 +82,9 @@
   if(copy.querySelectorAll('img').length!==urls.length) return '详情图数量变化，未保存'
   copy.querySelectorAll('img').forEach((img,i)=>{
     img.removeAttribute('srcset')
+    if(legacy.some(item=>item.index===i)){
+      for(const attr of ['data-origin','data-original','data-lazyload-src','data-src'])img.removeAttribute(attr)
+    }
     img.src=urls[i]
     img.style.cssText='display:block;max-width:100%;height:auto;margin:0 auto'
   })

@@ -6,6 +6,9 @@ from urllib.parse import urlsplit, urljoin
 from concurrent.futures import ThreadPoolExecutor
 from bs4 import BeautifulSoup
 
+READ_IMAGE_LIMIT=60
+ARCHIVE_IMAGE_LIMIT=256
+
 def offer(url):
     u=urlsplit(url)
     m=re.fullmatch(r'/offer/([1-9][0-9]{0,19})\.html/?',u.path)
@@ -171,12 +174,15 @@ def archive_source(path,oid):
 
 def collect(url,root,source=None,read=None,originals=None):
     oid=offer(url) if url else None
-    if source and source.suffix.lower()=='.webarchive':
+    is_archive=source is not None and source.suffix.lower()=='.webarchive'
+    if is_archive:
         raw,read=archive_source(source,oid)
         oid=read.offer_id
+        image_limit=ARCHIVE_IMAGE_LIMIT
     else:
         if not oid or read is None: raise ValueError('请提供本次 Safari 网页归档')
         raw=source.read_bytes() if source else read('https://detail.1688.com/offer/'+oid+'.html')
+        image_limit=READ_IMAGE_LIMIT
     url='https://detail.1688.com/offer/'+oid+'.html'
     print('商品',url)
     out=Path(tempfile.mkdtemp(prefix=oid+'-',dir=root))
@@ -187,8 +193,10 @@ def collect(url,root,source=None,read=None,originals=None):
     data['files']={}; data['errors']={}
     def download(u):
         try:
+            embedded=is_archive
             try: b=read(u)
             except ValueError:
+                embedded=False
                 name=urlsplit(u).path.rsplit('/',1)[-1]
                 if not originals or not re.fullmatch(r'O1CN[\w-]+!!\d+-\d+-cib\.(?:jpg|png|webp)',name): raise
                 local=originals/name
@@ -197,13 +205,18 @@ def collect(url,root,source=None,read=None,originals=None):
             ext=next((e for sig,e in [(b'\xff\xd8\xff','jpg'),(b'\x89PNG\r\n\x1a\n','png')] if b.startswith(sig)),None)
             if b[:4]==b'RIFF' and b[8:12]==b'WEBP': ext='webp'
             if b[4:12] in (b'ftypavif',b'ftypavis'): ext='avif'
+            # Safari can store HEIC under the CDN's original .jpg URL.
+            # Preserve embedded bytes and use the same brands as archive.extension.
+            if embedded and b[4:8]==b'ftyp':
+                if b[8:12] in (b'heic',b'heix',b'hevc',b'hevx'): ext='heic'
+                elif b[8:12] in (b'mif1',b'msf1'): ext='heif'
             if not ext or len(b)<128: raise ValueError('未取得有效图片')
             return b,ext
         except (OSError,ValueError) as err: return None,str(err)
     queue=sorted(data['images'],key=lambda u:'variant' not in data['images'][u])
     seen={}
     with ThreadPoolExecutor(4) as pool:
-        for u,(b,ext) in zip(queue,pool.map(download,queue[:60])):
+        for u,(b,ext) in zip(queue,pool.map(download,queue[:image_limit])):
             if not b: data['errors'][u]=ext; continue
             key=hashlib.sha256(b).digest()
             if key not in seen:
@@ -225,13 +238,15 @@ def collect(url,root,source=None,read=None,originals=None):
         if any('thumbnail' not in data['images'][u] for u in available): continue
         data['thumbnail_only' if available else 'missing_colors'].append(color)
         data['skipped_colors'].append(color)
-    data['skipped']=max(0,len(queue)-60)
+    data['skipped']=max(0,len(queue)-image_limit)
     if data['specs']: (out/'specs.txt').write_text('\n'.join(data['specs']),encoding='utf8')
     (out/'manifest.json').write_text(json.dumps(data,ensure_ascii=False,indent=2),encoding='utf8')
     print('候选图片',len(seen),'参数',len(data['specs']),'配色',list(data['colors']),'缺图',data['missing_colors'])
     if data['thumbnail_only']: print('仅有规格缩略图',data['thumbnail_only'])
     if data['skipped_colors']: print('警告，以下规格缺少原图，跳过不上架',data['skipped_colors'])
-    if not seen or not data['specs'] or len(data['skipped_colors'])==len(data['colors']) or data['skipped']:
+    if data['skipped']:
+        raise ValueError(f'素材不全，候选图片 {len(queue)} 张超过上限 {image_limit} 张，未建档')
+    if not seen or not data['specs'] or len(data['skipped_colors'])==len(data['colors']):
         raise ValueError('素材不全或页面动态加载，需要复核，未建档')
     print('候选已提取，须核对原图、款色及参数后再上新')
     return out

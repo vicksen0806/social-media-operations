@@ -64,13 +64,17 @@ enum Stock {
         } else {
             progress("正在逐屏滚动至「同款推荐」前，等待详情图加载…")
             let list = try await Stock.call("scroll",id,token,link)
-            guard let urls = try? JSONDecoder().decode([String].self,from:Data(list.utf8)), !urls.isEmpty else {
+            let data = Data(list.utf8)
+            let details = try? JSONDecoder().decode(StockSnapshot.Details.self,from:data)
+            guard let urls = details?.urls ?? (try? JSONDecoder().decode([String].self,from:data)), !urls.isEmpty else {
                 throw DistributionError.message(String(list.prefix(160)))
             }
+            let legacy = details?.legacy ?? []
+            if !legacy.isEmpty { progress("将验证 \(legacy.count) 张旧地址详情图的原路径和尺寸…") }
             progress("正在归档并核对 \(urls.count) 张详情图…")
             let snapshot = try await Stock.call("snapshot",id,token,link)
             guard snapshot.hasPrefix("<!DOCTYPE html>") else { throw DistributionError.message(String(snapshot.prefix(180))) }
-            let file = try await StockSnapshot.save(snapshot,link,id,token,urls)
+            let file = try await StockSnapshot.save(snapshot,link,id,token,urls,legacy)
             saved(file, urls.count)
             if only {
                 return "archived"

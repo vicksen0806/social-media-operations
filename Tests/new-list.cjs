@@ -51,6 +51,17 @@ test('reload once, ignore old document, confirm both exact article formats',()=>
     assert.deepEqual([reloads,navigations],[1,1])
   }
 })
+test('missing supplier code requires an exact platform ID, title and all variants',()=>{
+  const plan={article:row.code,source:source.replace('S001',row.code)+'\n供应商货号：原网页未列出\n颜色：一对'}
+  const {result}=fixture([row],{plan})
+  assert.equal(result.matchedBy,'offerID')
+  assert.equal(result.supplierArticle,undefined)
+  assert.equal(result.specsMatch,true)
+  assert.equal(fixture([row],{plan:{...plan,article:'A#1234'}}).reloads,0)
+  assert.equal(fixture([row,row],{plan}).result.ok,false)
+  assert.equal(fixture([row],{plan,title:'其他'}).result.ok,false)
+  assert.equal(fixture([row],{plan:{...plan,source:plan.source+'、两对'}}).result.specsMatch,false)
+})
 test('a transient reload title mismatch settles without a second refresh',()=>{
   const {result,reloads,navigations}=fixture([row],{mismatches:2})
   assert.deepEqual([result.status,reloads,navigations],['inspected',1,1])

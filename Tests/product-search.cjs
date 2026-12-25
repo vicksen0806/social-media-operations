@@ -28,6 +28,18 @@ function inspect(plan,items,total=items.length){
   assert.equal(calls.filter(([op])=>op==='search').length,1)
   return {result,calls}
 }
+test('a truncated source option is flagged before binding and never triggers a size change',()=>{
+  for(const separator of [';','；']){
+    const plan={id:a.id,article:a.code,source:'托特包\n颜色：红色'+separator+'L、白色'}
+    const {result,calls}=inspect(plan,[a])
+    assert.equal(result.ok,true)
+    assert.deepEqual(result.possibleSplitSpecs,['红色'+separator+'L'])
+    const bind=inspect({...plan,folder:'mock',sku:{红色:'main-001.png'}},[a])
+    assert.equal(bind.result.ok,false)
+    assert.match(bind.result.error,/分号/)
+    assert.deepEqual(bind.calls,calls)
+  }
+})
 test('ID is authoritative even among duplicate article numbers',()=>{
   const {result,calls}=inspect({id:a.id,article:a.code},[b,a])
   assert.equal(result.id,a.id);assert.equal(result.ok,true)

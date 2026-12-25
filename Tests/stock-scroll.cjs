@@ -78,3 +78,32 @@ test('only a pixel, ordinary placeholders, broken maps or pending originals stil
  nodes[0]=pixel()
  assert.match(finish(tick),/未识别到图片/)
 })
+test('legacy Alibaba images retain position, object path and Safari dimensions',()=>{
+ const {img,nodes,tick}=fixture()
+ img.complete=true
+ const file='/img/ibank/O1CN01Ab_C-2!!123456789-0-cib.jpg'
+ nodes.push({...img,currentSrc:'http://img.china.alibaba.com'+file},pixel(),{...img,currentSrc:'https://cbu01.alicdn.com/b.jpg'})
+ const url='https://cbu01.alicdn.com'+file
+ assert.deepEqual(JSON.parse(finish(tick)),{urls:[img.currentSrc,url,nodes[3].currentSrc],legacy:[{index:1,url,width:640,height:750}]})
+ nodes[1].naturalWidth=400
+ assert.equal(tick(),'wait')
+})
+test('imgextra and ibank CDN preserve the full path and host over HTTPS',()=>{
+ for(const path of ['img.alicdn.com/imgextra/i1/123/O1CN01XYZ!!123.jpg','cbu02.alicdn.com/img/ibank/123.jpg']){
+   const {img,tick}=fixture()
+   Object.assign(img,{complete:true,currentSrc:'http://'+path})
+   const {urls,legacy}=JSON.parse(finish(tick))
+   assert.deepEqual(urls,['https://'+path])
+   assert.equal(legacy[0].url,urls[0])
+ }
+})
+test('legacy conversion refuses unrelated URLs, empty images and placeholders',()=>{
+ const base='http://img.china.alibaba.com/img/ibank/'
+ for(const change of [{currentSrc:base+'x.jpg?resize=1'},{currentSrc:base+'../x.jpg'},{currentSrc:base+'x.svg'},
+  {currentSrc:base.replace('.com/','.com.example/')+'x.jpg'},{currentSrc:base.replace('ibank','other')+'x.jpg'},
+  {complete:false},{naturalWidth:1},{naturalHeight:0}]){
+   const {img,tick}=fixture()
+   Object.assign(img,{complete:true,currentSrc:base+'x.jpg'},change)
+   assert.match(finish(tick),/未加载完整/)
+ }
+})

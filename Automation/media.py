@@ -130,7 +130,7 @@ def main():
     if args.command == 'info':
         if len(sys.argv) != 3:
             parser.error('info 不接受额外参数')
-        print(json.dumps(dict(meta, ok=True, stockSubmitOnly=True, skipMissingSku=True)))
+        print(json.dumps(dict(meta, ok=True, stockSubmitOnly=True, skipMissingSku=True, verifySkuID=True)))
         return 0
     if not args.source or args.source.startswith('--'):
         parser.error('缺少链接、项目路径或商品操作')
