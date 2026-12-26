@@ -63,6 +63,8 @@
 
 ### AI 上新脚本
 
+0.1.30 支持识别颜色筛选按钮。来源只有一个明确高度、平台每行均为颜色加同一高度且完整一一对应时，按颜色匹配。matchedHeight 返回核实的高度，绑定仍使用平台全名。多高度、缺行、重名或不同高度不启用此规则。
+
 0.1.29 支持逐项排除异常规格。先用 `./media launch product inspect --project "$PROJECT"` 核对原始名称、平台名称、规格 ID 和状态。来源末尾混入「;足银」或分号后被截断时，核对 abnormalSourceSpecs、abnormalSpecs 和 remainingSpecsMatch。把实际平台上的异常、缺图、禁用或无有效 ID 的行逐项传给 bind 的 --skip-sku。仅给已核对的正常款传 --sku。不会删除尺寸、代填价格库存或确认删除提示。
 
 有 1688 来源的新品可在 launch archive 预览、归档和复验时加 --pending-note。先核实图片和原件，执行 launch product fill 后仅按成功回执 noteSpecs 撰写笔记。补齐 note.txt 后用普通模式复验并填稿。已有笔记可用 `./media launch verify-note "$PROJECT"` 只读核对标题、正文、话题、图片张数和 AI 声明，图片顺序另核。

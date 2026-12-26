@@ -105,8 +105,8 @@ def extract(raw,oid):
     for group in soup.select('.module-od-sku-selection .feature-item'):
         heading=group.select_one('.feature-item-label')
         if not heading or not re.search('颜色|花色|配色|color',heading.get_text(strip=True),re.I): continue
-        for row in group.select('.expand-view-item'):
-            label=row.select_one('.item-label')
+        for row in group.select('.expand-view-item, button.sku-filter-button'):
+            label=row.select_one('.label-name' if 'sku-filter-button' in row.get('class',[]) else '.item-label')
             if not label: continue
             color=label.get_text(strip=True) or label.get('title','')
             img=row.select_one('img')

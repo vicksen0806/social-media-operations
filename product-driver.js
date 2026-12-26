@@ -16,13 +16,22 @@ function variantScope(lines,info){
   }
   for(const name of names)if(typeError(name))exclude.add(name)
   const same=(a,b)=>JSON.stringify(a.slice().sort())===JSON.stringify(b.slice().sort())
-  const expected=colors.filter(n=>!abnormal.includes(n))
+  // Only expand a single explicit height when the entire platform set agrees.
+  // Keep the full platform key for row identity, binding, uploads and notes.
+  const heights=Array.from(new Set(lines.filter(x=>/^高度\s*[：:]/.test(x))
+    .map(x=>x.replace(/^高度\s*[：:]/,'').trim())))
+  const height=heights[0]
+  const singleHeight=heights.length===1&&/^\d+(?:\.\d+)?\s*(?:mm|cm|m|毫米|厘米|米)(?:\s*(?:（\d+(?:\.\d+)?\s*(?:kg|g|克|千克)）|\(\d+(?:\.\d+)?\s*(?:kg|g|克|千克)\)))?$/i.test(height)
+  const expanded=singleHeight&&colors.length&&!abnormal.length&&!exclude.size&&
+    same(colors.map(c=>c+' '+height),names)
+  const expected=expanded?names:colors.filter(n=>!abnormal.includes(n))
   const remaining=names.filter(n=>!exclude.has(n))
   const blocked=new Set([...(info.disabledSpecs||[]),...(info.unverifiedSpecs||[]),...(info.mismatchedDimensions||[])])
   const eligible=remaining.filter(n=>!blocked.has(n)&&(!colors.length||expected.includes(n)))
   return {abnormalSourceSpecs:abnormal,abnormalSpecs:names.filter(n=>exclude.has(n)),
     ...(split.length?{possibleSplitSpecs:split}:{}),
-    specsMatch:colors.length>0&&same(colors,names),
+    specsMatch:colors.length>0&&(!!expanded||same(colors,names)),
+    matchedHeight:expanded?height:null,
     remainingSpecsMatch:expected.length>0&&same(expected,remaining),
     eligibleSpecs:eligible,excludedSpecs:names.filter(n=>!eligible.includes(n))}
 }

@@ -121,3 +121,29 @@ test('verified editor skips expired background list and never navigates',()=>{
   assert.equal(r.reusedEditor,true);assert.equal(r.ok,true)
   assert.equal(r.submitted,false);assert.deepEqual(calls,['start'])
 })
+
+function heightScope(lines,names,extra={}){
+  const scope=vm.runInNewContext(source+'\nvariantScope',{ObjC:{import(){}}})
+  return JSON.parse(JSON.stringify(scope(['颜色：蓝、蓝灰','颜色：蓝,蓝灰',...lines],{names,...extra})))
+}
+test('single height retains full names, order and SKU exclusions',()=>{
+  for(const height of ['42cm（280g）','28.5厘米','15cm (100g)']){
+    const names=['蓝灰 '+height,'蓝 '+height]
+    const result=heightScope(['高度：'+height],names,{unverifiedSpecs:[names[1]]})
+    assert.equal(result.matchedHeight,height)
+    assert.equal(result.remainingSpecsMatch,true)
+    assert.equal(result.specsMatch,true)
+    assert.deepEqual(result.eligibleSpecs,[names[0]])
+    assert.deepEqual(result.excludedSpecs,[names[1]])
+  }
+})
+test('no partial match on missing, multiple or inconsistent dimensions',()=>{
+  const pair=['蓝 42cm','蓝灰 42cm']
+  for(const lines of [[],['高度：42cm','高度：30cm'],['高度：42cm、30cm'],['高度：42cm-44cm']])
+    assert.deepEqual(heightScope(lines,pair).eligibleSpecs,[])
+  for(const names of [[pair[0]], [pair[0],pair[0]], [...pair,'白 42cm'],[pair[0],'蓝灰 42cm（300g）'],[pair[0],'蓝灰 43cm']]){
+    const result=heightScope(['高度：42cm'],names)
+    assert.equal(result.remainingSpecsMatch,false)
+    assert.deepEqual(result.eligibleSpecs,[])
+  }
+})
