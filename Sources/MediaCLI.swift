@@ -12,6 +12,7 @@ import AppKit
     media product fill --project DIR [--execute]
     media product fill --id ID --project DIR --sku NAME=main-001.png [--sku ...] [--execute]
     media distribute DIR --target PLATFORM:first|second [--target ...] [--declare-ai] [--execute]
+    国内视频从 Markdown 的「## 话题」读取「### 小红书版」「### 抖音版」「### B站版」，预检查看 videoTopics。执行后 results[].topicTraffic 逐个返回平台流量及单位，needsReview 标明待核。
     默认仅预检。stock 加 --execute 保存归档，再加 --submit 才向小红书 STATIQ的店铺货。--submit-only 仅铺货，跳过网页归档。
     distribute 加 --execute 在 Safari 填稿，手动发布。平台见 platforms。--declare-ai 仅用于小红书的「笔记含AI合成内容」。
     """
@@ -118,11 +119,15 @@ import AppKit
                     let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
                     defer { try? FileManager.default.removeItem(at: scratch) }
                     var drafts = [VideoDraftPlatform: DistributionView.Draft]()
+                    var videoTopics = [String: [String]]()
+                    let videoCopy = media.video == nil ? nil : try String(contentsOf: file, encoding: .utf8)
                     for (_, platform, _) in targets where drafts[platform] == nil {
-                        let topics = try PublicationTopics.routed([:], to: platform)
+                        let input = try videoCopy.flatMap { try PublicationTopics.markdownInput($0, for: platform) }
+                        let topics = try PublicationTopics.routed([platform: input ?? ""], to: platform)
                         if let video = media.video {
                             let (draft, token) = try VideoDraft.prepare(video: video, markdown: file, covers: project.covers,
                                                                        platform: platform, topics: topics, declareAI: declareAI)
+                            videoTopics[platform.rawValue] = draft.topics ?? []
                             drafts[platform] = .video(draft, token)
                         } else {
                             guard let channel = DraftPlatform(rawValue: platform.rawValue),
@@ -136,15 +141,29 @@ import AppKit
                             drafts[platform] = .photos(job, channel)
                         }
                     }
+                    if videoCopy != nil { output["videoTopics"] = videoTopics }
                     if execute {
                         let attempt = UUID()
                         for (target, platform, account) in targets {
                             output["currentTarget"] = target
-                            let result = try await drafts[platform]?.open(for: account, attempt: attempt, showInSafari: true,
-                                                                         schedule: nil) { log($0) }
-                            guard let result else { throw DistributionError.message("未收到填稿结果") }
+                            let requested = drafts[platform]?.requestedTopics ?? []
+                            let result: SafariDraftResult
+                            do {
+                                guard let receipt = try await drafts[platform]?.open(
+                                    for: account, attempt: attempt, showInSafari: true, schedule: nil,
+                                    progress: { log($0) }
+                                ) else { throw DistributionError.message("未收到填稿结果") }
+                                result = receipt
+                            } catch {
+                                let rows = TopicTraffic.report(requested, (error as? TopicReceiptError)?.rows ?? [])
+                                results.append(["target": target, "status": "ERROR", "message": error.localizedDescription,
+                                                "topicTraffic": rows.map(\.json), "topicReviewRequired": !rows.isEmpty, "notes": [String]()])
+                                throw error
+                            }
+                            let rows = TopicTraffic.report(requested, result.topicTraffic)
                             results.append(["aiDeclarationVerified": declareAI && platform == .xiaohongshu && result.status == .ready, "target": target, "status": result.status.rawValue,
-                                            "message": result.status.reviewMessage ?? "已填稿，请手动核对后发布", "notes": result.topicNotes])
+                                            "message": result.status.reviewMessage ?? "已填稿，请手动核对后发布", "notes": result.topicNotes,
+                                            "topicTraffic": rows.map(\.json), "topicReviewRequired": rows.contains(where: \.needsReview)])
                             output.removeValue(forKey: "currentTarget")
                             if result.status != .ready {
                                 output["status"] = "review"

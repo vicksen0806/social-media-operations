@@ -107,5 +107,43 @@ for (const platform of ["douyin", "bilibili", "xiaohongshu"]) {
         slot.src = "new";
         assert.equal(run("cover-finish"), "confirmed");
         assert.ok(receipt.includes("new"));
+        if (platform === "xiaohongshu") {
+            const originalReceipt = receipt;
+            assert.equal(run("cover-begin"), "confirmed");
+            for (const src of ["", "https://cdn.example.test/new.jpg"]) {
+                slot.src = src;
+                assert.equal(run("cover-begin"), "cover-recheck");
+                assert.equal(run("cover-finish"), "wait");
+                assert.equal(receipt, originalReceipt);
+            }
+            slot.src = "new";
+            assert.equal(run("cover-begin"), "confirmed");
+        }
     });
 }
+
+test("XHS only selects a unique image uploader in an open editor", () => {
+    const draft = {platform: "xiaohongshu", covers: [{ratio: "3:4"}]};
+    const input = {accept: "image/jpeg"};
+    const unrelated = {accept: "video/*", getAttribute: () => null};
+    const canvas = {tagName: "CANVAS", width: 100, height: 100, querySelectorAll: () => []};
+    for (const [inputs, expected] of [
+        [[unrelated], "cover-input-missing"],
+        [[input, unrelated, {...input}], "cover-input-ambiguous"],
+        [[input, unrelated], "transfer 0"]
+    ]) {
+        const root = {
+            innerText: "裁剪 贴纸 滤镜",
+            querySelectorAll: selector => selector.startsWith("input") ? inputs : selector === "canvas" ? [canvas] : []
+        };
+        const done = {textContent: "完成", parentElement: root, ownerDocument: {body: {}}};
+        const window = {};
+        const result = vm.runInNewContext("(() => {" + domestic + "})()", {
+            mode: "cover-begin", draft, window, submitted: true, overseas: null, token: "test",
+            key: "test", stateKey: "state", sessionStorage: {getItem: () => null},
+            visible: () => true, normalize: x => x, find: selector => selector === "button" ? [done] : []
+        });
+        assert.equal(result, expected);
+        assert.equal(window.state.coverFlow.input, expected === "transfer 0" ? input : undefined);
+    }
+});

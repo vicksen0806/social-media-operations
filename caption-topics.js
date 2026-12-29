@@ -406,6 +406,7 @@ const captionTopics = (() => {
                 flow.used.push(selected.name);
                 const note = topicMatching.receipt(next.name, selected, "#", pending.query);
                 if (note) flow.notes.push(note);
+                flow.notes.push(topicMatching.metricNote(next.name, selected));
             }
             delete flow.pending;
         };

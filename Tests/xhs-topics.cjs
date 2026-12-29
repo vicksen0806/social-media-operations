@@ -162,3 +162,25 @@ test("a shorter key still ranks by views, excluding used topics and create rows"
     assert.equal(complete(website, "网页风格", rows).name, "网页风格模板");
     assert.equal(complete(website, "网页风格", rows, ["网页风格模板"]).name, "网页风格");
 });
+
+const video = fs.readFileSync(path.join(__dirname, "..", "video-fill.js"), "utf8");
+const readback = video.slice(video.indexOf("    const videoTopics ="), video.indexOf("    function eraseTopicText"));
+for (const platform of ["douyin", "xiaohongshu"]) {
+    test(platform + " reads live native topics and rejects lost, duplicate, extra or changed content", () => {
+        const read = (actual, body = "正文") => vm.runInNewContext("(() => {" + readback + "})()", {
+            mode: "native-topic-receipt", submitted: true, xiaohongshu: platform === "xiaohongshu",
+            draft: {platform, topics: ["开店", "找货"], body: "正文"}, spec: {body: "editor"},
+            stateKey: "state", window: {state: {topicChoices: {"找货": {name: "找货源"}}}},
+            one: () => ({querySelectorAll: () => actual.map(name => ({
+                textContent: "#" + name, dataset: {topic: JSON.stringify({name})}
+            })), cloneNode: () => ({querySelectorAll: () => [], children: [], textContent: body})}),
+            normalize: text => text.trim(), getText: () => body
+        });
+        const names = ["开店", "找货源"];
+        assert.deepEqual(JSON.parse(read(names)), names);
+        for (const wrong of [[], ["开店"], ["开店","开店"], [...names, "其他"], ["开店","错误"]]) {
+            assert.equal(read(wrong), "wait");
+        }
+        assert.equal(read(names, "已修改"), "wait");
+    });
+}

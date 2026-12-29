@@ -53,7 +53,16 @@ function search(items, direct = false) {
     assert.equal(poll(2500), "caption-topics-ready");
     assert.equal(flow.used[0], clicked);
     assert.equal(flow.missing.length, 0);
-    return {clicked, note: flow.notes[0]};
+    const metrics = flow.notes.filter(note => note.startsWith("METRIC "));
+    assert.equal(metrics.length, 1);
+    const receipt = JSON.parse(metrics[0].slice("METRIC ".length));
+    const count = items.find(([name]) => name === clicked)[1];
+    assert.equal(receipt.requested, "smallbusiness");
+    assert.equal(receipt.actual, clicked);
+    if (count) assert.equal(receipt.label, count + " posts");
+    else assert.equal(receipt.value, null);
+    if (count === "10") assert.equal(receipt.status, "low");
+    return {clicked, note: flow.notes.find(note => !note.startsWith("METRIC "))};
 }
 
 test("Facebook selects the 4.7M compound tag, confirms it and reports the replacement", () => {

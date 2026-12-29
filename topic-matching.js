@@ -38,13 +38,62 @@ const topicMatching = (() => {
         let clean = String(text || "").trim().replace(/^[#＃][ \t]*/, "");
         if (topic && clean.startsWith(topic)) clean = clean.slice(topic.length).trim();
         clean = clean.replace(/[,，]/g, "");
-        const match = clean.match(/(?:^|[^\p{L}\p{N}.])(\d+(?:\.\d+)?)\s*(万亿|[万萬亿億WwKkMmBb])?\s*\+?\s*(播放(?:量)?|浏览(?:量)?|瀏覽(?:量)?|阅读(?:量)?|閱覽(?:量)?|观看(?:次数)?|觀看(?:次數)?|views?|plays?|次播放|次浏览|次观看|投稿|作品|笔记|篇笔记|个作品|人参与|个视频|视频|支影片|篇帖子|帖子|則貼文|条推文|posts?|videos?|uses?)/iu);
+        // Some pickers put the unit first. Require an adjacent, named counter.
+        clean = clean.replace(/(?:^|[\n·|•])\s*(播放量|浏览量|阅读量|观看次数|瀏覽量|觀看次數|views|plays|posts|videos)[ \t]*[：:]?\s*(\d+(?:\.\d+)?\s*(?:万亿|[万萬亿億WwKkMmBb])?\+?)(?![\d.])/giu, " $2 $1 ");
+        const matches = [...clean.matchAll(/(?:^|[^\p{L}\p{N}.])(\d+(?:\.\d+)?)\s*(万亿|[万萬亿億WwKkMmBb])?\s*\+?\s*(播放(?:量)?|浏览(?:量)?|瀏覽(?:量)?|阅读(?:量)?|閱覽(?:量)?|观看(?:次数)?|觀看(?:次數)?|views?|plays?|次播放量?|次浏览量?|次观看|投稿|作品|笔记|篇笔记|个作品|人参与|人看过|人浏览|个视频|视频|支影片|篇帖子|帖子|則貼文|条推文|posts?|videos?|uses?|次阅读|次瀏覽|次觀看|人讨论|篇内容|条作品|人投稿)/giu)];
+        const match = matches.find(m => /播放|浏览|瀏覽|阅读|閱覽|观看|觀看|人看过|views?|plays?/i.test(m[3])) || matches[0];
         if (!match) return null;
         const units = {"万亿": 1e12, 万: 1e4, 萬: 1e4, 亿: 1e8, 億: 1e8, w: 1e4, k: 1e3, m: 1e6, b: 1e9};
-        const value = Number(match[1]) * (units[match[2]?.toLowerCase()] || 1);
+        const value = Math.round(Number(match[1]) * (units[match[2]?.toLowerCase()] || 1));
         if (!Number.isFinite(value)) return null;
-        const views = /播放|浏览|瀏覽|阅读|閱覽|观看|觀看|views?|plays?/i.test(match[3]);
+        const views = /播放|浏览|瀏覽|阅读|閱覽|观看|觀看|人看过|views?|plays?/i.test(match[3]);
         return {value, views, label: match[0].trim().replace(/^[^\d]+/, "")};
+    }
+
+    // Only Douyin's native hashtag rows pair a bare number with a name.
+    // Stop at the first shared container to avoid borrowing a neighbour's number.
+    function douyinCandidate(label) {
+        const topic = name(label.textContent);
+        const node = label.parentElement?.parentElement || label;
+        let metrics = "", count = null, element = label;
+        for (let depth = 0; element && depth <= 4; depth++, element = element.parentElement) {
+            if (element.querySelectorAll?.('[class*="tag-hash-view-name"]').length > 1) break;
+            const raw = element.innerText || element.textContent || "";
+            if (!raw) continue;
+            const line = raw.replace(/[\u200b\ufeff]/g, "").trim().replace(/^[#＃]\s*/, "");
+            if (!topic || !line.startsWith(topic)) continue;
+            metrics = raw;
+            if (isCreate(raw)) break;
+            const tail = line.slice(topic.length).trim();
+            if (!tail || /[#＃]/.test(tail)) continue;
+            count = popularity(tail);
+            if (!count && /^(?:\d{1,3}(?:[,，]\d{3})+|\d+)(?:\.\d+)?\s*[万亿萬億wWkKmMbB]?\+?$/.test(tail)) {
+                const parsed = popularity(tail + " views");
+                if (parsed) count = {value: parsed.value, views: false, unitless: true, label: tail};
+            }
+            if (count) break;
+        }
+        return {node, name: topic, metrics, count, create: isCreate(metrics) || isCreate(node.innerText)};
+    }
+
+    // Keep platform units. Post and participation counts are activity, not exposure.
+    function low(count) {
+        return !!count && count.value < (count.views || count.unitless ? 10000 : 100);
+    }
+
+    function metricNote(requested, selected, linked = true) {
+        const count = selected.count || popularity(selected.metrics, selected.name);
+        const kind = !count ? "unknown" : count.unitless ? "platform" : count.views ? "views" :
+            /人参与|人讨论|人投稿/i.test(count.label) ? "participants" : "posts";
+        const status = !count ? "unknown" : low(count) ? "low" : "ok";
+        return "METRIC " + JSON.stringify({requested: name(requested), actual: linked ? name(selected.name) : null,
+            kind, value: count?.value ?? null, label: count?.label || "平台未显示", status: linked ? status : "skipped"});
+    }
+
+    // Bilibili uses creator tags, not a popularity-gated topic picker.
+    function tagNote(requested, actual) {
+        return "METRIC " + JSON.stringify({requested, actual, kind: "tag", value: null,
+            label: actual ? "平台未提供" : "未添加", status: actual ? "notProvided" : "skipped"});
     }
 
     const segmenter = typeof Intl.Segmenter === "function"
@@ -64,13 +113,27 @@ const topicMatching = (() => {
         return elapsed >= (nextQuery(requested, query) ? 480 : 1000);
     }
 
-    function choose(requested, candidates, {query = requested, reserved = []} = {}) {
+    function choose(requested, candidates, {query = requested, reserved = [], videoFilter = false} = {}) {
         const used = new Set(reserved.map(folded));
         const ranked = candidates.filter(item => item.name && !item.create && !used.has(folded(item.name)))
-            .map(item => ({...item, tier: tier(requested, item.name, query), count: popularity(item.metrics, item.name)}))
-            .filter(item => Number.isFinite(item.tier));
-        const sameName = ranked.filter(item => item.tier <= 1);
-        const eligible = sameName.length ? sameName : ranked;
+            .map(item => ({...item, tier: tier(requested, item.name, query), count: item.count ?? popularity(item.metrics, item.name)}))
+            .filter(item => Number.isFinite(item.tier))
+            .filter(item => {
+                if (!videoFilter) return true;
+                if (low(item.count)) return false;
+                if (item.tier <= 1) return true; // A confirmed match without a counter still needs review.
+                if (!item.count) return false;
+                const stem = folded(query);
+                const original = folded(requested);
+                if (/^\d+$/.test(stem) && original.startsWith(stem)) {
+                    const number = original.match(/^\d+/)[0];
+                    if (!folded(item.name).includes(number)) return false;
+                }
+                return !/^\p{Script=Han}$/u.test(stem) || folded(item.name).includes(Array.from(original).slice(0,2).join(""));
+            });
+        const pool = videoFilter && ranked.some(item => item.count) ? ranked.filter(item => item.count) : ranked;
+        const sameName = pool.filter(item => item.tier <= 1);
+        const eligible = sameName.length ? sameName : pool;
         const views = eligible.some(item => item.count?.views);
         const count = item => item.count && item.count.views === views ? item.count.value : -1;
         return eligible.sort((a, b) => count(b) - count(a))[0];
@@ -89,7 +152,7 @@ const topicMatching = (() => {
     // gets a bounded grace period to settle, never a click on a cached node.
     const xhsSearchTimeout = 4000;
     const xhsSearchDeadline = xhsSearchTimeout + 600;
-    function xhsSearch(flow, requested, query, candidates, reserved, elapsed) {
+    function xhsSearch(flow, requested, query, candidates, reserved, elapsed, videoFilter = false) {
         const stable = ready(flow, candidates, elapsed);
         const original = folded(requested), key = folded(query);
         const shortened = original !== key;
@@ -105,7 +168,7 @@ const topicMatching = (() => {
             if (weak && !label.includes(stem)) return false;
             return !unchanged || original.includes(label);
         });
-        const choice = choose(requested, rows, {query, reserved});
+        const choice = choose(requested, rows, {query, reserved, videoFilter});
         if (choice) {
             flow.sawChoice = true;
             if (stable && (shortened || choice.tier <= 1 || elapsed >= 3000)) return {choice};
@@ -122,7 +185,8 @@ const topicMatching = (() => {
     function receipt(requested, selected, prefix = "#", query = requested) {
         const shortened = folded(requested) !== folded(query) ? "，缩短为「" + name(query) + "」后找到推荐" : "";
         return folded(requested) === folded(selected.name) ? null :
-            "无完全同名，已用推荐 " + prefix + requested + " → " + prefix + selected.name +
+            (selected.filteredLow ? "同名流量偏低，已用推荐 " :
+                selected.filteredUnknown ? "同名未显示流量，已用推荐 " : "无完全同名，已用推荐 ") + prefix + requested + " → " + prefix + selected.name +
             (selected.count ? "（" + selected.count.label + "）" : "") + shortened;
     }
 
@@ -181,5 +245,5 @@ const topicMatching = (() => {
         return lists.flatMap(list => [...(list?.querySelectorAll('[role="option"]') || [])]);
     }
 
-    return {name, searchName, nextQuery, emptyPrefixExpired, folded, tier, choose, ready, xhsSearch, xhsSearchTimeout, xhsSearchDeadline, receipt, popularity, candidates, linkedOptions, isCreate, offersCreation, skipped, limitNotice};
+    return {name, searchName, nextQuery, emptyPrefixExpired, folded, tier, choose, ready, xhsSearch, xhsSearchTimeout, xhsSearchDeadline, receipt, low, douyinCandidate, metricNote, tagNote, popularity, candidates, linkedOptions, isCreate, offersCreation, skipped, limitNotice};
 })();

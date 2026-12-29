@@ -12,6 +12,15 @@ struct DistributionView: View {
         case video(VideoDraft, String)
         case photos(DistributionJob, DraftPlatform)
 
+        var requestedTopics: [String] {
+            switch self {
+            case .video(let draft, _): return draft.topics ?? []
+            case .photos(let job, let platform):
+                guard platform != .xianyu, let post = try? job.post(for: platform) else { return [] }
+                return PublicationTopics.hashtagNames(in: post.body)
+            }
+        }
+
         func open(for account: SafariTarget, attempt: UUID, batch: VideoDraftBatch? = nil, showInSafari: Bool,
                   schedule: DistributionSchedule?, progress: @escaping @MainActor @Sendable (String) -> Void) async throws -> SafariDraftResult? {
             switch self {
@@ -58,6 +67,7 @@ struct DistributionView: View {
     @State private var choosingError = ""
     @State private var stages: [Destination: String] = [:]
     @State private var complete = Set<Destination>()
+    @State private var traffic: [Destination: [TopicTraffic]] = [:]
     @State private var topicNotices: [Destination: [String]] = [:]
     @State private var messages: [Destination: String] = [:]
     @State private var access: SafariAccess?
@@ -486,12 +496,34 @@ struct DistributionView: View {
                     Text(destination.account.displayName + " · " + message)
                         .font(.caption).foregroundStyle(complete.contains(destination) ? Color.secondary : .yellow)
                         .textSelection(.enabled)
+                    if let rows = traffic[destination], !rows.isEmpty {
+                        trafficDetails(rows, destination: destination)
+                    }
                     ForEach(Array((topicNotices[destination] ?? []).enumerated()), id: \.offset) { _, notice in
                         Text(notice).font(.caption).foregroundStyle(.yellow).textSelection(.enabled)
                     }
                 }
             }
         }
+    }
+
+    private func trafficDetails(_ rows: [TopicTraffic], destination: Destination) -> some View {
+        let review = rows.filter(\.needsReview).count
+        let title = (destination.platform == .bilibili ? "投稿标签" : "话题流量") + " · \(rows.count) 项" + (review > 0 ? " · \(review) 项待核" : "")
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(title).fontWeight(.medium)
+                Button("复制明细") {
+                    let header = destination.platform.name + " · " + destination.account.displayName
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(([header] + rows.map(\.displayText)).joined(separator: "\n"), forType: .string)
+                }.buttonStyle(.link)
+            }
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                Text(row.displayText).monospacedDigit().foregroundStyle(row.needsReview ? Color.orange : Color.primary)
+                    .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            }
+        }.font(.caption).padding(.vertical, 4)
     }
 
     private func sourceRow(_ name: String, file: URL?, action: @escaping () -> Void, reload: (() -> Void)? = nil,
@@ -570,7 +602,17 @@ struct DistributionView: View {
         do {
             let selected = try VideoMaterials.loadProject(folder)
             let text = try selected.markdown.map(readCopy) ?? ""
-            if selected.project != materials.project { topicInputs.removeAll(); declareAI = false }
+            if selected.project != materials.project {
+                topicInputs.removeAll()
+                declareAI = false
+                if selected.media?.video != nil {
+                    for platform in [VideoDraftPlatform.xiaohongshu, .douyin, .bilibili] {
+                        if let input = try? PublicationTopics.markdownInput(text, for: platform) {
+                            topicInputs[platform] = try PublicationTopics.normalizedInput(input, for: platform)
+                        }
+                    }
+                }
+            }
             materials = selected
             if selected.markdown?.pathExtension.lowercased() == "txt" {
                 topicInputs.removeAll()
@@ -669,6 +711,7 @@ struct DistributionView: View {
         complete.removeAll()
         messages.removeAll()
         topicNotices.removeAll()
+        traffic.removeAll()
         access = nil
         stopped = false
     }
@@ -743,6 +786,11 @@ struct DistributionView: View {
                 for destination in destinations {
                     guard !Task.isCancelled else { break }
                     stages[destination] = resuming == nil ? "正在准备素材" : "核对 YouTube 原稿"
+                    var requested = [String]()
+                    if resuming == nil {
+                        traffic[destination] = nil
+                        topicNotices[destination] = nil
+                    }
                     var deferred = false
                     defer { if !deferred { stages.removeValue(forKey: destination) } }
                     let platform = destination.platform
@@ -777,11 +825,13 @@ struct DistributionView: View {
                             drafts[platform] = draft
                         }
                         try Task.checkCancellation()
+                        requested = draft.requestedTopics
                         let result = try await draft.open(for: destination.account, attempt: attempt, batch: batch,
                                                           showInSafari: destination == queue.first,
                                                           schedule: platformSchedule) { current in
                             if stages[destination] != nil { stages[destination] = current }
                         }
+                        traffic[destination] = TopicTraffic.report(requested, result?.topicTraffic ?? [])
                         if let result, result.status == .youtubePending, resuming == nil, batch != nil,
                            case .video(var video, let token) = draft, video.youtubePass == .prepare {
                             // Retain the exact payload and attempt. Never prepare a new upload to finish this draft.
@@ -802,6 +852,8 @@ struct DistributionView: View {
                     } catch is CancellationError {
                         break
                     } catch {
+                        let partial = (error as? TopicReceiptError)?.rows ?? traffic[destination] ?? []
+                        traffic[destination] = TopicTraffic.report(requested, partial)
                         messages[destination] = error.localizedDescription
                         if let permission = error as? SafariAccess { access = permission }
                     }

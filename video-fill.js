@@ -90,6 +90,7 @@
         const fields = window[stateKey];
         return JSON.stringify([
             ...Object.values(fields?.topicChoices || {}).map(choice => choice.note),
+            ...(draft.topics || []).map(tag => fields?.topicChoices?.[tag]?.metric),
             ...(fields?.captionTopicFlow?.notes || [])
         ].filter(Boolean));
     }
@@ -312,12 +313,13 @@
             if (!names.includes(chosen.name)) {
                 return Date.now() - pending.clickedAt < 2400 ? "wait" : "bilibili-tags-review " + JSON.stringify([pending.name]);
             }
-            choices[pending.name] = {name: chosen.name, note: topicMatching.receipt(pending.name, chosen, "", pending.query)};
+            choices[pending.name] = {name: chosen.name, metric: topicMatching.tagNote(pending.name, chosen.name), note: topicMatching.receipt(pending.name, chosen, "", pending.query)};
             if (input?.value === pending.query || input?.value === chosen.name) setBilibiliInput(input, "");
             delete fields.bilibiliTag;
             return "wait";
         }
         if (pending && names.includes(pending.name)) {
+            choices[pending.name] = {name: pending.name, metric: topicMatching.tagNote(pending.name, pending.name)};
             if (input?.value && (input.value === pending.name || input.value === pending.query)) setBilibiliInput(input, "");
             delete fields.bilibiliTag;
             return "wait";
@@ -377,6 +379,16 @@
         const name = missing[0];
         const doc = input.ownerDocument;
         const needsReview = "bilibili-tags-review " + JSON.stringify(missing);
+        function tagSuggestions() {
+            const options = new Set([...topicMatching.linkedOptions(input),
+                ...box.querySelectorAll('[role="listbox"] [role="option"], .tag-suggest-item, .tag-recommend-item')]);
+            return [...options].filter(node => visible(node) && enabled(node) &&
+                !node.closest('a, [type="submit"], [class*="activity"], [class*="topic"]')).map(node => {
+                const text = node.innerText || node.textContent || "";
+                const label = node.querySelector(".tag-name, .name")?.textContent || text.trim().split(/\s+/)[0];
+                return {node, name: topicMatching.name(label), metrics: text, create: topicMatching.isCreate(text)};
+            });
+        }
         if (pending?.committedAt != null) {
             if (pending.name !== name || (input.value && input.value !== (pending.query || name))) return needsReview;
             const now = Date.now();
@@ -391,14 +403,7 @@
             } else {
                 if (input.value !== pending.query) return needsReview;
                 // Stay in the tag input's own suggestions, never the campaign topic picker.
-                const options = new Set([...topicMatching.linkedOptions(input),
-                    ...box.querySelectorAll('[role="listbox"] [role="option"], .tag-suggest-item, .tag-recommend-item')]);
-                const rows = [...options].filter(node => visible(node) && enabled(node) &&
-                    !node.closest('a, [type="submit"], [class*="activity"], [class*="topic"]')).map(node => {
-                    const text = node.innerText || node.textContent || "";
-                    const label = node.querySelector(".tag-name, .name")?.textContent || text.trim().split(/\s+/)[0];
-                    return {node, name: topicMatching.name(label), metrics: text, create: topicMatching.isCreate(text)};
-                });
+                const rows = tagSuggestions();
                 const elapsed = now - pending.at;
                 const selected = topicMatching.choose(name, rows, {query: pending.query,
                     reserved: names.concat(requested.filter(tag => tag !== name))});
@@ -413,7 +418,7 @@
             const query = pending.query ? topicMatching.nextQuery(name, pending.query) : topicMatching.searchName(name);
             if (!query) {
                 if (input.value) setBilibiliInput(input, "");
-                choices[name] = {name: null, note: "已跳过 " + name + "（B 站原标签不可用，未找到可用推荐）"};
+                choices[name] = {name: null, metric: topicMatching.tagNote(name, null), note: "已跳过 " + name + "（B 站原标签不可用，未找到可用推荐）"};
                 delete fields.bilibiliTag;
                 return "wait";
             }
@@ -493,6 +498,19 @@
         return text;
     };
 
+    if (mode === "native-topic-receipt") {
+        if (!submitted || (!isDouyin && !xiaohongshu) || !videoTopics.length) return "wait";
+        const editor = one(spec.body);
+        if (!editor || editorTextWithoutTopics(editor) !== normalize(draft.body)) return "wait";
+        const names = topicNodes(editor).map(topicName);
+        const choices = window[stateKey]?.topicChoices;
+        const expected = videoTopics.filter(name => choices?.[name]?.name !== null)
+            .map(name => choices?.[name]?.name ?? name);
+        if (names.length !== expected.length || new Set(names).size !== names.length ||
+            !expected.every(name => names.includes(name))) return "wait";
+        return JSON.stringify(names);
+    }
+
     function eraseTopicText(editor, query) {
         const doc = editor.ownerDocument;
         const walker = doc.createTreeWalker(editor, 4);
@@ -534,6 +552,9 @@
         const choices = fields.topicChoices ||= Object.create(null);
         const actualName = name => choices[name]?.name ?? name;
         const current = attached();
+        for (const name of videoTopics) {
+            if (!choices[name] && current.includes(name) && fields.topicFlow?.selected?.name !== name) choices[name] = {name, metric: topicMatching.metricNote(name, {name})};
+        }
         const pendingName = fields.topicFlow?.selected?.name;
         if (current.some(name => name !== pendingName && !videoTopics.some(original => actualName(original) === name))) {
             throw Error("草稿含有本次清单之外的话题，请在 Safari 核对。");
@@ -602,6 +623,8 @@
             delete flow.retryQuery;
             delete flow.selected;
             delete flow.createSeen;
+            delete flow.lowExact;
+            delete flow.unknownExact;
         };
 
         const name = videoTopics[flow.index];
@@ -618,7 +641,7 @@
             return "topics-ready";
         }
         if (flow.selected && attached().includes(flow.selected.name)) {
-            choices[name] = {name: flow.selected.name, note: topicMatching.receipt(name, flow.selected, "#", flow.query)};
+            choices[name] = {name: flow.selected.name, metric: topicMatching.metricNote(name, flow.selected), note: topicMatching.receipt(name, flow.selected, "#", flow.query)};
             advance();
             return "topics-working";
         }
@@ -795,11 +818,7 @@
             return "topics-working";
         }
         const candidates = isDouyin
-            ? find('[class*="tag-hash-view-name"]').filter(visible).map(label => {
-                const node = label.parentElement?.parentElement || label;
-                return {node, name: topicMatching.name(label.textContent), metrics: node.innerText,
-                    create: topicMatching.isCreate(node.innerText)};
-            })
+            ? find('[class*="tag-hash-view-name"]').filter(visible).map(topicMatching.douyinCandidate)
             : find("#creator-editor-topic-container .item").filter(visible).map(node => ({
                 node, name: topicMatching.name((node.querySelector(".name") || node.firstElementChild)?.textContent),
                 metrics: node.innerText, create: topicMatching.isCreate(node.innerText)
@@ -807,25 +826,33 @@
         const search = flow.search ||= {};
         const reserved = attached().concat(videoTopics.filter(original => original !== name));
         flow.createSeen ||= topicMatching.offersCreation(name, candidates);
-        const xhs = !isDouyin && topicMatching.xhsSearch(search, name, flow.query, candidates, reserved, elapsed);
+        const original = topicMatching.choose(name, candidates, {reserved});
+        if (original?.tier <= 1 && topicMatching.low(original.count)) flow.lowExact = original;
+        if (original?.tier <= 1 && !original.count) flow.unknownExact = true;
+        const xhs = !isDouyin && topicMatching.xhsSearch(search, name, flow.query, candidates, reserved, elapsed, true);
         if (!isDouyin && !xhs) return "topics-working";
-        const selected = isDouyin ? topicMatching.choose(name, candidates, {query: flow.query, reserved}) : xhs.choice;
+        const selected = isDouyin ? topicMatching.choose(name, candidates, {query: flow.query, reserved, videoFilter: true}) : xhs.choice;
         const stable = !isDouyin || topicMatching.ready(search, candidates, elapsed);
         const fallbackReady = stable && elapsed >= 1500;
         const searchTimeout = flow.retryQuery ? 2600 : 5500;
         if (selected && stable && (!isDouyin || selected.tier === 0 || fallbackReady)) {
-            flow.selected = selected;
+            flow.selected = {...selected, filteredLow: !!flow.lowExact, filteredUnknown: flow.unknownExact};
             flow.phase = "selected";
             flow.at = Date.now();
             selected.node.click();
         } else if (!isDouyin || (!selected && (topicMatching.emptyPrefixExpired(name, flow.query, elapsed) ||
             (fallbackReady && flow.createSeen))) || elapsed >= searchTimeout + (selected ? 800 : 0)) {
             const nextQuery = !selected && topicMatching.nextQuery(name, flow.query);
+            if (!nextQuery && !selected) {
+                choices[name] = {name: null, metric: topicMatching.metricNote(name, flow.lowExact || {name}, false)};
+            }
+            const reason = flow.lowExact ? "#" + name + "（同名流量偏低 " + flow.lowExact.count.label + "，未找到合适推荐）"
+                : topicMatching.skipped(name, flow.createSeen ? [{create:true}] : candidates);
             if (isDouyin) {
                 const retry = nextQuery ? "#" + nextQuery : "";
                 const target = retry && flow.query.startsWith(retry) ? retry : "";
                 flow.trim = {original: flow.query, target, retry,
-                    skip: topicMatching.skipped(name, flow.createSeen ? [{create:true}] : candidates)};
+                    skip: reason};
                 flow.phase = "douyin-trim";
                 return "topics-working";
             }
@@ -837,7 +864,7 @@
                 flow.phase = "xhs-retry";
                 flow.at = Date.now();
             } else {
-                flow.missing.push({name, message: topicMatching.skipped(name, flow.createSeen ? [{create:true}] : candidates)});
+                flow.missing.push({name, message: reason});
                 advance();
             }
         }
@@ -989,11 +1016,11 @@
             for (let root = done.parentElement; root && root !== done.ownerDocument.body; root = root.parentElement) {
                 const text = root.innerText || "";
                 if (!["裁剪", "贴纸", "滤镜"].every(tab => text.includes(tab))) continue;
-                const chooser = only([...root.querySelectorAll('input[type="file"]:not(:disabled)')].filter(input =>
+                const choices = [...root.querySelectorAll('input[type="file"]:not(:disabled)')].filter(input =>
                     /image|\.(?:jpe?g|png|webp)/i.test(input.accept) ||
                     [input.getAttribute("aria-label"), input.title, ...Array.from(input.labels || [], label => label.textContent)]
-                        .some(label => /上传封面/.test(label || ""))));
-                return {root, chooser, done};
+                        .some(label => /上传封面/.test(label || "")));
+                return {root, chooser: only(choices), ambiguous: choices.length > 1, done};
             }
             return null;
         };
@@ -1055,6 +1082,8 @@
         if (receipt) {
             if (receipt === previewReceipt()) return "confirmed";
             if (mode !== "cover-begin") return "wait";
+            // A transiently absent or re-encoded thumbnail does not authorize a second upload.
+            if (draft.platform === "xiaohongshu") return "cover-recheck";
             sessionStorage.removeItem(coverKey);
             delete fields.coverFlow;
         }
@@ -1228,7 +1257,8 @@
             const chooser = douyin
                 ? only([...dialog.querySelectorAll('[class*="selectArea"] input.semi-upload-hidden-input:not(:disabled)')])
                 : bilibili ? only(find(imageInput)) : xhs?.chooser;
-            if (!chooser) return draft.platform === "xiaohongshu" ? "cover-input-missing" : "wait";
+            if (!chooser && xhs) return xhs.ambiguous ? "cover-input-ambiguous" : "cover-input-missing";
+            if (!chooser) return "wait";
             flow.switching = false;
             flow.input = chooser;
             const scoped = preview(cover);

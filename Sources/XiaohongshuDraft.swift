@@ -71,7 +71,7 @@ extension DistributionJob {
         let exactTopics: Bool?
     }
 
-    private func post(for platform: DraftPlatform) throws -> Copy.Post {
+    func post(for platform: DraftPlatform) throws -> Copy.Post {
         struct Posts: Decodable { let xianyu: Copy.Post?; let douyin: Copy.Post?; let xiaohongshu: Copy.Post?; let x: String? }
         let posts = try JSONDecoder().decode(Posts.self, from: Data(contentsOf: copy))
         if platform == .x, let text = posts.x { return Copy.Post(title: "", body: text) }
@@ -308,7 +308,8 @@ extension DistributionJob {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             let lines = message.split(separator: "\n", omittingEmptySubsequences: false)
             let statusCode = lines.first.map(String.init) ?? ""
-            let topicNotes = lines.dropFirst().filter { $0.hasPrefix("TOPIC ") }.map { String($0.dropFirst(6)) }
+            let rawNotes = lines.dropFirst().filter { $0.hasPrefix("TOPIC ") }.map { String($0.dropFirst(6)) }
+            let (topicNotes, traffic) = TopicTraffic.parse(rawNotes)
             if statusCode == "STOPPED" { throw CancellationError() }
             if let stopFile, FileManager.default.fileExists(atPath: stopFile.path), statusCode != "READY" {
                 throw DistributionError.message("Studio 已停止。Safari 未确认上传已取消，请检查该投稿页。")
@@ -335,9 +336,11 @@ extension DistributionJob {
                 } else {
                     hint = "未收到 Safari 编辑页的确认，请检查登录状态和页面后重试。"
                 }
-                throw DistributionError.message(([hint] + topicNotes).joined(separator: "\n"))
+                let detail = ([hint] + topicNotes).joined(separator: "\n")
+                if !traffic.isEmpty { throw TopicReceiptError(message: detail, rows: traffic) }
+                throw DistributionError.message(detail)
             }
-            return SafariDraftResult(status: status, topicNotes: topicNotes)
+            return SafariDraftResult(status: status, topicNotes: topicNotes, topicTraffic: traffic)
         }.value
     }
 }
@@ -345,6 +348,7 @@ extension DistributionJob {
 struct SafariDraftResult: Sendable {
     let status: SafariDraftStatus
     let topicNotes: [String]
+    var topicTraffic: [TopicTraffic] = []
 }
 
 enum SafariDraftStatus: String, Sendable {

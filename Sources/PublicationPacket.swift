@@ -38,6 +38,31 @@ struct PublicationTopics: Sendable {
         return names
     }
 
+    // Video CLI topics are explicitly scoped to a platform. Never scan prose or author comments.
+    static func markdownInput(_ text: String, for platform: VideoDraftPlatform) throws -> String? {
+        guard [.douyin, .xiaohongshu, .bilibili].contains(platform) else { return nil }
+        let lines = text.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }
+        let headers = lines.indices.filter { lines[$0] == "## 话题" }
+        guard let start = headers.first else { return nil }
+        guard headers.count == 1 else { throw DistributionError.message("请只保留一个「## 话题」分区。") }
+        let block = lines.dropFirst(start + 1).prefix { !$0.hasPrefix("## ") && !$0.hasPrefix("# ") }
+        let heading = "### \(platform.name)版"
+        let indexes = block.indices.filter { block[$0] == heading }
+        guard indexes.count == 1, let index = indexes.first else {
+            throw DistributionError.message("「## 话题」下需要一个「\(heading)」分区。")
+        }
+        let rows = block[(index + 1)...].prefix { !$0.hasPrefix("### ") }.filter { !$0.isEmpty }
+        guard !rows.isEmpty, rows.allSatisfy({ platform == .bilibili || $0.hasPrefix("#") || $0.hasPrefix("＃") }) else {
+            throw DistributionError.message("\(platform.name)话题为空或格式错误，请用 #话题 分隔。")
+        }
+        let input = rows.joined(separator: " ")
+        let names = try self.names(from: input, for: platform)
+        if platform == .douyin && names.count > 5 {
+            throw DistributionError.message("抖音最多填写 5 个话题。")
+        }
+        return input
+    }
+
     static func validateYouTubeHashtagCount(_ count: Int) throws {
         if count > 60 {
             throw DistributionError.message("YouTube 当前有 \(count) 个话题。标题和说明合计超过 60 个，平台会忽略全部话题。")

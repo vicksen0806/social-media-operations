@@ -9,11 +9,11 @@ import tempfile
 import zlib
 
 
-def png():
+def png(width=600, height=800):
     def chunk(tag, data):
         return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
-    header = struct.pack(">IIBBBBB", 600, 800, 8, 2, 0, 0, 0)
-    pixels = (b"\0" + b"\x40\x70\x90" * 600) * 800
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    pixels = (b"\0" + b"\x40\x70\x90" * width) * height
     return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
             + chunk(b"IDAT", zlib.compress(pixels)) + chunk(b"IEND", b""))
 
@@ -82,6 +82,31 @@ def main(tool):
         note.write_text("正文：没有标题", encoding="utf-8")
         check(False, *base, *xhs)
         check(False, "distribute", project / "missing", *xhs)
+    with tempfile.TemporaryDirectory(prefix="studio video ") as folder:
+        project = Path(folder)
+        (project / "final.mp4").write_bytes(b"preflight only")
+        (project / "cover-3x4.png").write_bytes(png())
+        (project / "cover-4x3.png").write_bytes(png(800, 600))
+        doc = project / "project.md"
+        copy = "# 测试\n## 发布文案\n" + "".join(
+            f"### {name}版\n#### 标题\n标题\n#### 正文\n正文\n" for name in ("小红书", "抖音", "B站"))
+        args = ("distribute", project, "--target", "xiaohongshu:first", "--target", "douyin:first")
+        doc.write_text(copy)
+        assert check(True, *args)["videoTopics"] == {"xiaohongshu": [], "douyin": []}
+        tags = "## 话题\n### 小红书版\n#开店 #开店 #找货源\n### 抖音版\n#电商 #2025摄影\n"
+        doc.write_text(copy + tags + "## 评论埋词\n#忽略评论\n")
+        assert check(True, *args)["videoTopics"] == {"xiaohongshu": ["开店", "找货源"], "douyin": ["电商", "2025摄影"]}
+        (project / "cover-16x9.png").write_bytes(png(960, 540))
+        bili = (*args, "--target", "bilibili:first")
+        check(False, *bili)
+        doc.write_text(copy + tags + "### B站版\n知识分享 选品 开店\n")
+        assert check(True, *bili)["videoTopics"]["bilibili"] == ["知识分享", "选品", "开店"]
+        doc.write_text(copy + tags + "### B站版\n" + " ".join(f"测试{i}" for i in range(11)))
+        check(False, *bili)
+        for invalid in (tags + tags, tags + "#一 #二 #三 #四", tags.replace("### 抖音版", "### 其他版"),
+                        tags.replace("#开店 #开店 #找货源", ""), tags + "### 抖音版\n#重复"):
+            doc.write_text(copy + invalid)
+            check(False, *args)
     check(False, "product", "inspect", "--submit")
     check(False, "product", "inspect", "--id", "invalid")
     check(False, "product", "fill", "--id", "a"*24, "--project", "/tmp", "--submit")

@@ -192,7 +192,10 @@
       const exact = automatic?.draft?.exactTopics === true;
       const search = exact ? tag : matcher ? matcher.searchName(tag) : tag.replace(/[A-ZＡ-Ｚ]/g, letter => letter.toLowerCase());
       const anchors = topicAnchors(editor);
-      if (anchors.some(a => topicName(a) === tag)) continue;
+      if (anchors.some(a => topicName(a) === tag)) {
+        if (matcher) topicNotes.push(matcher.metricNote(tag, {name: tag}));
+        continue;
+      }
       editor.focus();
       const selection = document.getSelection();
       const lastBlock = editor.lastElementChild;
@@ -253,7 +256,10 @@
           if (JSON.stringify(names) !== JSON.stringify(before)) alternatives = [...new Set(names)].slice(0, 5);
           createSeen ||= matcher ? matcher.offersCreation(tag, options) : options.some(option => option.create &&
             (!option.name || option.name.toLowerCase() === tag.toLowerCase()));
-          if (exact) return shopTopic(tag, options, false)?.item;
+          if (exact) {
+            selected = shopTopic(tag, options, false);
+            return selected?.item;
+          }
           if (!matcher) return options.find(option => !option.create && option.name === tag)?.item;
           const reserved = anchors.map(topicName).concat(tags.filter(name => name !== tag));
           const result = matcher.xhsSearch(timing, tag, activeQuery, options, reserved, Date.now() - since);
@@ -268,9 +274,9 @@
       if (!match && exact && tag === "STATIQ") {
         checkEditor();
         if (!editor.textContent.endsWith(query)) throw new Error("正文已变化，请核对品牌话题。");
-        const row = shopTopic(tag, topicOptions(), true);
-        match = row?.item;
-        creating = !!row?.create;
+        selected = shopTopic(tag, topicOptions(), true);
+        match = selected?.item;
+        creating = !!selected?.create;
         if (creating) show("正在新建 " + query);
       }
       while (!match && !exact) {
@@ -296,8 +302,9 @@
           }
         }
         if (creating) topicNotes.push("已选择新建 " + query + "，编辑器已确认关联。");
-        const note = selected && matcher.receipt(tag, selected, "#", activeQuery);
+        const note = !exact && selected && matcher.receipt(tag, selected, "#", activeQuery);
         if (note) topicNotes.push(note);
+        if (matcher) topicNotes.push(matcher.metricNote(tag, creating || !selected ? {name: tag} : selected));
         confirmed.push("#" + (selected?.name ?? tag));
       } else if (exact) {
         checkEditor();

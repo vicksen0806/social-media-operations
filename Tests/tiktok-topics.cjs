@@ -59,6 +59,14 @@ test("TikTok links all seven exact history chips in order with no recommendation
     assert.deepEqual(r.linked,names);
     assert.equal(r.text,r.original);
     assert.deepEqual(r.clicks,names.map(t=>"chip:"+t));
+    assert.equal(r.flow.notes.length,names.length);
+    r.flow.notes.forEach((note,i)=>{
+        assert.match(note,/^METRIC /);
+        const metric=JSON.parse(note.slice("METRIC ".length));
+        assert.equal(metric.actual,names[i]);
+        assert.equal(metric.value,null);
+        assert.equal(metric.status,"unknown");
+    });
 });
 test("a late split TikTok label without an option role beats a higher count alternative",()=>{
     const r=simulate({history:false,wait:2240});
@@ -66,6 +74,14 @@ test("a late split TikTok label without an option role beats a higher count alte
     assert.equal(r.text,r.original);
     assert.deepEqual(r.clicks,names.map(t=>"row:"+t));
     assert.equal(r.edits.length,7);
+    assert.equal(r.flow.notes.length,names.length);
+    r.flow.notes.forEach((note,i)=>{
+        assert.match(note,/^METRIC /);
+        const metric=JSON.parse(note.slice("METRIC ".length));
+        assert.equal(metric.actual,names[i]);
+        assert.equal(metric.value,1700);
+        assert.equal(metric.label,"1.7K posts");
+    });
 });
 for(const behavior of ["ignore","plain","ambiguous"]) {
     test("TikTok "+behavior+" history falls back to real options without duplication",()=>{
@@ -81,6 +97,7 @@ test("TikTok never counts an unlinked plain history term as a real hashtag",()=>
     assert.match(r.status,/^caption-topics-review/);
     assert.equal(r.text,"Intro");
     assert.equal(r.linked.length,0);
+    assert.equal(r.flow.notes.length,0);
 });
 test("changed TikTok caption stops the lookup instead of writing the remaining tags",()=>{
     const r=simulate({behavior:"manual"});

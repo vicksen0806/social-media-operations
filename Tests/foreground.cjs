@@ -65,6 +65,11 @@ const safari = {
         }
         events.push([mode, tab.url(), tab === activeTab]);
         if (mode === 'probe-reusable' || mode === 'probe') return tab === port.resume ? 'owned' : 'other';
+        if (tab.url().includes('creator.xiaohongshu.com')) {
+            if (['domestic-upload-focus', 'domestic-upload-started', 'cover-available'].includes(mode)) return 'available';
+            if (mode === 'verify-passive' && port.uploadTicks-- > 0) return 'editable';
+            if (mode === 'cover-begin' && port.xhsStatus) return port.xhsStatus;
+        }
         if (mode === 'begin') return 'transfer';
         if (mode === 'chunk') return 'received';
         if (mode === 'upload') {
@@ -356,4 +361,27 @@ test('A busy foreground and a yielded topic query cannot be mistaken for complet
     port.occupiedUntil = 0;
     port.recordTopicWork = false;
     port.uploadPending = false;
+});
+
+test('XHS waits for the video before opening the cover editor and sending a single file', () => {
+    port.uploadTicks = 3;
+    const offset = events.length;
+    assert.equal(run('xiaohongshu', 'foreground', 'a', [{ratio:'3:4',bytes:'AA=='}]), 'READY');
+    const steps = events.slice(offset).map(row => row[0]);
+    assert.equal(steps.filter(step => step === 'verify-passive').length, 4);
+    assert.ok(steps.indexOf('cover-begin') > steps.lastIndexOf('verify-passive'));
+    assert.equal(steps.filter(step => step === 'cover-upload').length, 1);
+    assert.equal(steps.filter(step => step === 'upload').length, 1);
+});
+test('XHS retains an uncertain receipt for manual review and identifies a missing uploader', () => {
+    for (const status of ['cover-recheck', 'cover-input-missing', 'cover-input-ambiguous']) {
+        port.xhsStatus = status;
+        const offset = events.length;
+        const result = run('xiaohongshu', 'foreground', 'b', [{ratio:'3:4',bytes:'AA=='}]);
+        if (status === 'cover-recheck') assert.equal(result, 'REVIEW_COVER');
+        else assert.match(result, status === 'cover-input-missing' ? /没有找到可用/ : /多个/);
+        assert.doesNotMatch(result, /悬停/);
+        assert.equal(events.slice(offset).some(([mode]) => ['cover-upload','cover-chunk','publish','submit'].includes(mode)), false);
+    }
+    delete port.xhsStatus;
 });

@@ -141,7 +141,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
     // Retry only observations. For edits, recover the exact reply from this draft.
     const retryableReads = new Set(["verify-passive", "cover-available", "tiktok-cover-step",
         "instagram-cover-step", "instagram-review-ready", "youtube-cover-step", "youtube-review-resume", "youtube-prepared",
-        "manual-post-ready", "saved-cover-receipt", "reel-review-status", "copy-diagnostics", "topic-notes", "caption-topic-skips",
+        "manual-post-ready", "native-topic-receipt", "saved-cover-receipt", "reel-review-status", "copy-diagnostics", "topic-notes", "caption-topic-skips",
         "submission", "schedule-status", "schedule-diagnostics", "facebook-upload-started",
         "domestic-upload-started", "instagram-upload-started", "instagram-handoff-ready", "facebook-handoff-ready", "bilibili-tags-receipt"]);
     const trackedEdits = new Set(["declare-ai", "verify", "youtube-prepare", "advance-composer", "instagram-retry-intake",
@@ -642,7 +642,8 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
         const earlyTasks = draft.platform === "x" || overseas ? [] : [
             ...(draft.topics?.length && draft.platform !== "bilibili" ? [["topics-available", addTopics]] : []),
             ...(draft.platform === "bilibili" ? [["category-available", setBilibiliCategory]] : []),
-            ...(covers.length ? [["cover-available", uploadCovers]] : [])
+            // XHS can replace the thumbnail on video completion. Open its editor only after that transition.
+            ...(covers.length && draft.platform !== "xiaohongshu" ? [["cover-available", uploadCovers]] : [])
         ];
         const earlySteps = [
             ...(draft.platform === "bilibili" && draft.topics ? [{
@@ -781,7 +782,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                                 needsCoverReview = true;
                             }
                         } else {
-                            uploadCovers();
+                            needsCoverReview = uploadCovers() === "review";
                         }
                     }
                     // Saving a thumbnail can replace the entire editor for a
@@ -820,6 +821,10 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                     } catch (error) {
                         checkStop();
                         topicWarning = error.message;
+                    }
+                    if (draft.topics?.length) {
+                        const snapshot = poll("topic-notes");
+                        if (typeof snapshot === "string" && snapshot.startsWith("[")) topicNotes = JSON.parse(snapshot);
                     }
                     if (needAI) {
                         showStage("核对小红书「笔记含AI合成内容」");
@@ -934,7 +939,20 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
 
     function readTopicReceipt() {
         const notes = draft.topics?.length && poll("topic-notes");
-        topicNotes = notes ? JSON.parse(notes) : [];
+        if (typeof notes === "string" && notes.startsWith("[") && notes !== "[]") topicNotes = JSON.parse(notes);
+        if (draft.topics?.length && ["douyin", "xiaohongshu"].includes(draft.platform)) {
+            showStage("回读已关联话题和正文");
+            const receipt = waitFor(() => {
+                const value = poll("native-topic-receipt");
+                return typeof value === "string" && value.startsWith("[") ? JSON.parse(value) : undefined;
+            }, 6500, 0.4);
+            checkStop();
+            if (!receipt) throw Error("未确认全部 " + draft.topics.length + " 个话题与正文，请核对现有稿件。");
+            if (receipt.length < draft.topics.length && !topicSkips.length) {
+                throw Error("话题数量与清单不一致，请核对现有稿件。");
+            }
+            topicNotes.push("已关联 " + receipt.length + " 个话题 " + receipt.map(name => "#" + name).join(" "));
+        }
         if (captionPicker && draft.topics?.length) {
             const skipped = poll("caption-topic-skips");
             if (skipped) topicSkips = JSON.parse(skipped);
@@ -987,7 +1005,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
             if (douyinReview) return "COPY_AND_SCHEDULE_REVIEW";
             return scheduled || "SCHEDULE_REVIEW";
         }
-        const coverWarning = () => needsCoverReview ? "9:16 自定义封面未确认。" : "";
+        const coverWarning = () => needsCoverReview ? covers[0].ratio + " 自定义封面未确认。" : "";
         if (youtube) {
             showStage("核对 YouTube 发布确认页");
             const review = waitFor(() => {
@@ -1276,6 +1294,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
 
     function waitForCover(mode, acceptable, timeout = 25000, focusAfter = 0) {
         const focusAt = Date.now() + focusAfter;
+        let lastStatus;
         const result = waitFor(() => {
             let value = poll(mode);
             if (focusAfter && !tiktokCoverFocused && !acceptable.includes(value) && Date.now() >= focusAt) {
@@ -1287,7 +1306,10 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                 if (focused !== "foreground-busy") value = focused;
             }
             if (mode === "cover-begin" && typeof value === "string" && value.startsWith("hover ")) hoverCover(value);
-            if (value === "cover-input-missing" && stage !== "查找封面上传控件") showStage("查找封面上传控件");
+            lastStatus = value;
+            if (value === "cover-recheck") showStage("复核小红书已保存的封面");
+            if (value === "cover-input-missing") showStage("查找封面上传控件");
+            if (value === "cover-input-ambiguous") showStage("核对多个封面上传控件");
             if (value === "cover-preview-missing" && stage !== "等待封面预览") showStage("等待封面预览");
             if (typeof value === "string" && value.startsWith("cover-select ")) {
                 const label = "切换到 B 站 " + value.slice(13) + " 编辑画布";
@@ -1298,6 +1320,13 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
             return acceptable.includes(value) ? value : undefined;
         }, timeout);
         checkStop();
+        if (!result && mode === "cover-begin" && draft.platform === "xiaohongshu") {
+            if (lastStatus === "cover-recheck") return "review";
+            if (lastStatus === "cover-input-missing" || lastStatus === "cover-input-ambiguous") {
+                const reason = lastStatus === "cover-input-missing" ? "没有找到可用的上传控件" : "找到多个上传控件";
+                throw Error("小红书封面编辑器已打开，" + reason + "。请在当前草稿手动核对 3:4 封面，无需重传视频。");
+            }
+        }
         if (!result && stage.startsWith("切换到 B 站")) {
             throw Error("请在 Safari 点击对应比例的封面画布，再重试。已上传的封面仍在当前编辑器。");
         }
@@ -1328,6 +1357,7 @@ function prepare([payloadPath, editorPath, token, profile, opened, stopFile, for
                 early ? 6000 : tiktok ? 30000 : overseas ? 15000 : 25000,
                 tiktok && !early ? 12000 : 0);
             if (status === "confirmed") return;
+            if (status === "review") return "review";
             if (status === "finish") break;
             const [action, index] = status.split(" ");
             const cover = covers[Number(index)];

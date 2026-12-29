@@ -118,10 +118,7 @@
         advance("search");
     } else if (state.phase==="search") {
         if (body()!==normalize(expected(state.index) + " " + state.query)) return "WAIT";
-        const candidates = [...document.querySelectorAll('[class*="tag-hash-view-name"]')].filter(visible).map(label => {
-            const node = label.parentElement?.parentElement || label;
-            return {node, name: topicMatching.name(label.textContent), metrics: node.innerText, create: topicMatching.isCreate(node.innerText)};
-        });
+        const candidates = [...document.querySelectorAll('[class*="tag-hash-view-name"]')].filter(visible).map(topicMatching.douyinCandidate);
         const reserved = state.choices.filter(Boolean).concat(tags.filter(name => name !== tag));
         const selected = draft.exactTopics
             ? candidates.filter(row => !row.create && "#" + row.name === tag).map(row => ({...row, tier:0}))[0]
@@ -159,6 +156,7 @@
         if (native(state.choices[state.index]) && body()===expected(state.index+1)) {
             const note = !draft.exactTopics && topicMatching.receipt(topicMatching.name(tag), state.selected, "#", state.query);
             if (note) state.notes.push(note);
+            state.notes.push(topicMatching.metricNote(topicMatching.name(tag), state.selected));
             state.index++;
             advance("body");
         } else if (waited(5000)) {
