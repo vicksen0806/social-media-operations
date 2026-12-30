@@ -222,8 +222,15 @@ struct StudioApp: App {
         return title + " " + version
     }
 
+    private var windowID: String {
+        guard let beta = Bundle.main.object(forInfoDictionaryKey: "StudioBetaNumber") as? String,
+              let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        else { return "private-tool" }
+        return "private-tool-" + version + "-beta-" + beta
+    }
+
     var body: some Scene {
-        Window(windowTitle, id: "private-tool" + ((Bundle.main.object(forInfoDictionaryKey: "StudioBetaNumber") as? String).map { "-0.1.23-beta-" + $0 } ?? "")) {
+        Window(windowTitle, id: windowID) {
             GeometryReader { viewport in
                 switch PrivateTool.current {
                 case .media: PrivateMediaWindow(detailWidth: viewport.size.width)
@@ -239,12 +246,13 @@ struct StudioApp: App {
 
 private struct PrivateMediaWindow: View {
     let detailWidth: CGFloat
-    @State private var mediaSelection = CommandLine.arguments.contains("--show-stock") ? "铺货" : "内容分发"
+    @State private var mediaSelection = CommandLine.arguments.contains("--show-skills") ? "Skill 管理" :
+        (CommandLine.arguments.contains("--show-stock") ? "铺货" : "内容分发")
     @State private var working = false
     @StateObject private var hotspots = AIHotspotStore()
     @StateObject private var museTrigger = MuseTrigger()
     private let pagePadding: CGFloat = 14
-    private let mediaPages = ["AI 热点脑暴", "平台热榜", "内容分发", "铺货", "Muse 定时触发", "脚本"]
+    private let mediaPages = ["AI 热点脑暴", "平台热榜", "内容分发", "铺货", "Muse 定时触发", "脚本", "Skill 管理"]
     private let hotspotTimer = Timer.publish(every: 60, on: .main, in: .common).autoconnect()
     private var hotspotPageIsOpen: Bool { mediaSelection == "AI 热点脑暴" }
 
@@ -281,6 +289,7 @@ private struct PrivateMediaWindow: View {
                 .allowsHitTesting(showsDistribution)
                 .accessibilityHidden(!showsDistribution)
                 if mediaSelection == "AI 热点脑暴" { AIHotspotView(store: hotspots) }
+                if mediaSelection == "Skill 管理" { CodexSkillLibrary() }
                 if mediaSelection == "脚本" { AutomationCatalog() }
                 if mediaSelection == "铺货" { StockView(working: $working) }
                 if mediaSelection == "Muse 定时触发" {

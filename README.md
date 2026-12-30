@@ -6,6 +6,40 @@
 
 本机试用可用自签名身份，面向其他 Mac 分发时使用 Developer ID Application 签名并办理公证。升级同一应用时复用原签名证书，因为应用与时区助手会双向校验签名。时区切换需要在应用中点「启用一键切换」，并按 macOS 提示完成首次授权。升级后应从应用实际往返切换北京时间与纽约时间，并恢复测试前的时区。
 
+## Skill 管理
+
+0.1.33（构建 34，CLI 10）新增个人技能管理与 Codex 聊天框引用。个人清单和技能文件仅保存在本机，安装包不附带个人数据。
+
+「Skill 管理」只显示自己登记的个人技能。先在 Codex 导入自制技能，再点「添加自建」，从 `~/.codex/skills` 或 `~/.agents/skills` 选择一个或多个技能文件夹或 SKILL.md。工具通过 [Codex App Server](https://developers.openai.com/codex/app-server/) 的 `skills/list` 核对已启用的个人路径。目录中也可能包含下载内容，作者身份由登记人确认，刷新只更新已有条目，不自动收录其他技能。系统技能与插件目录不能加入。
+
+点「新建分类」并命名后，分类会出现在搜索框下方的横栏中。回到「全部」，点击技能右侧的标签按钮，可同时勾选多个分类。点击分类名查看带有该标签的技能。「全部」显示个人清单中的所有可用技能，每项只出现一次。没有标签的技能也在「全部」里。
+
+标签按钮按实际宽度显示选中的分类名。放不下时用 +N 表示其余数量，悬停查看完整名单。
+
+在自建分类里，按住技能左侧的三横线，向上或向下拖动，松开后保存新顺序。拖到列表外松开会取消本次调整。搜索时先清空关键词再排序。每个分类单独记住顺序。改名保留原顺序，删除分类只移除该标签。标签面板的「从清单移出」仅取消登记，不改动技能文件。
+
+个人清单、分类标签和各分类内的顺序保存在本机 `~/Library/Application Support/Social Media Operations/PersonalSkillTags.json`。首次使用会读取同目录下 Beta 3 的 `PersonalSkills.json`，首次保存后使用新文件。旧文件保留用于回退，之后两个版本互不同步。同目录可选的 `SkillAliases.json` 是技能名到本机搜索别名的映射。界面名称优先使用技能自带的显示名。
+
+验收时创建两个临时分类，给相同的两项技能勾选两个分类，在第一个分类中用三横线把首项拖至末尾，再从底部拖回前面。复查拖拽不会将技能插入聊天框，两个短标签完整显示，长标签折叠数正确。检查第二个分类顺序不变，「全部」数量不变。重启后复核两组顺序，删除测试分类并核对个人清单。
+
+「Skill 管理」打开期间，工具每 0.6 秒检查已登记技能的 SKILL.md、SKILL.json 和 agents/openai.yaml 的文件信息。保存变更后稍等片刻，工具会通过 `skills/list` 的 `forceReload` 重新读取。显示名称和短简介优先采用技能的界面配置，完整描述可用于搜索。只改技能正文通常不会改变卡片上的文字，点击时仍引用同一份技能文件。其他页面不持续检查，重新进入会重新读取。修改同一路径的技能保留标签和排序。新增或移动了目录的技能需通过「添加自建」登记，避免自动混入下载内容。不会改写正在编辑的 Codex 草稿或已经发送的消息。
+
+打开目标 Codex 对话，在工具里搜索技能名称或用途。点击技能正文会切回 Codex，在光标处插入引用，保留草稿，消息由你发送。右侧复制按钮可手动粘贴。
+
+首次使用点「打开授权设置」。macOS 27.3 起，进入「隐私与安全性」的 System & App Protection Override，点「＋」从 Recently Requested 中选当前版本的 Social Media Operations。如果找不到，点「定位应用」核对路径，手动添加。选 Choose Apps，再添加 ChatGPT.app（Codex）。若当前为 Ask First 且工具仍提示未授权，可在本应用的详情中仅将 ChatGPT 设为 Always，按系统提示在本机验证。该授权允许工具控制所选应用，随时可在此撤销。较早系统在「隐私与安全性 → 辅助功能」中允许当前版本。切回工具后重试。若无法确认目标窗口、聊天框或选区，工具会停止，先点一下聊天框并取消选区再试。
+
+客户端兼容性检查见 [Codex 技能](https://developers.openai.com/codex/skills/)、[App Server](https://developers.openai.com/codex/app-server/) 和 [Apple 按应用授权说明](https://support.apple.com/en-us/149699)。富文本引用依赖桌面端编辑器格式，纯文本保留 `$技能名`。升级后用独立空白 Codex 窗口，输入样例草稿，依次点两个技能，检查图标、名称、原文和未发送状态。测试搜索框、内嵌网页、存在选区时不会误写。自动插入会暂用剪贴板，若期间未发生其他复制则恢复。手动复制会替换剪贴板。
+
+```sh
+out="$(mktemp -d)"
+swiftc -swift-version 6 Sources/PersonalSkillLibrary.swift Sources/CodexSkills.swift Sources/CodexComposer.swift Sources/SkillTagCaption.swift Tests/CodexSkillsTests.swift -o "$out/check"
+"$out/check"
+# 本机集成检查读取技能清单，并使用独立测试剪贴板
+"$out/check" --local
+rm "$out/check"
+rmdir "$out"
+```
+
 ## 电商图文填稿
 
 在「内容分发」选择包含主图和 UTF-8 文案的文件夹。主图从 main-001.png 开始连续编号，按数字排序。详情图和来源图不参与上传。优先读取 note.txt，只有一份 TXT 时也可使用其他文件名。文案示例如下。
