@@ -98,3 +98,28 @@ test('Safari tab URL may lead the actual document, but only blank is transient',
   assert.equal(run('ready','123'),'ready');
   assert.equal(button.clicks,0);
 });
+test('empty single-axis chooser opens once and cannot transition to a submission',()=>{
+ const inputs=[{value:''},{value:'0'}],chooser={...element('代发下单'),closest:()=>null}
+ const fields={
+   '.module-od-sku-selection .feature-item':[element('',{'.feature-item-label':[element('规格')]})],
+   '.module-od-sku-selection .expand-view-item':inputs.map(i=>element('',{'input.ant-input-number-input':[i]})),
+   '.module-od-sku-selection input.ant-input-number-input':inputs,
+   '.od-consign-price-info li':[element('1件包邮¥4')],
+   '#consign .od-consign-action button[data-click="DX_ORDER"][type="button"]':[chooser]
+ }
+ const fn=require('node:vm').runInNewContext(src,{URL,document:element('',fields),window:{},
+    location:{origin:'https://detail.1688.com',pathname:'/offer/123.html'},
+    getComputedStyle:()=>({visibility:'visible'})})
+ inputs[0].value='1'
+ assert.equal(fn('prices','123'),'unsupported')
+ inputs[0].value=''
+ assert.equal(fn('prices','123'),'viewing')
+ assert.notEqual(fn('prices','123'),'viewing')
+ assert.notEqual(fn('submit','123'),'submitted')
+ assert.equal(chooser.clicks,1)
+ const frame={...element(''),src:'https://air.1688.com/app/upkg-solution/od-panel/sku-panel.html?actionType=dxOrder&offerId=111'}
+ fields['.od-fullscreen-drawer iframe']=[frame]
+ assert.equal(fn('priceCheck','123'),'changed')
+ frame.src=frame.src.replace('111','123')
+ assert.equal(fn('priceCheck','123'),'panel')
+})

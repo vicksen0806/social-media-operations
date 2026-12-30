@@ -48,8 +48,9 @@ enum Stock {
 
     static func key(_ id: String) -> String { "stock.STATIQ." + id }
 
-    @MainActor static func run(_ link: String, id: String, only: Bool, direct: Bool = false, progress: (String) -> Void,
+    @MainActor static func run(_ link: String, id: String, only: Bool, direct: Bool = false, supply: Bool = false, progress: (String) -> Void,
                                saved: (URL, Int) -> Void, markAttempt: () throws -> Void) async throws -> String {
+        guard !supply || (only && !direct) else { throw DistributionError.message("代发核价只能用于仅保存模式") }
         let token = UUID().uuidString
         progress("正在打开 1688 商品页…")
         var state = try await Stock.call("prepare",id,token,link)
@@ -74,7 +75,23 @@ enum Stock {
             progress("正在归档并核对 \(urls.count) 张详情图…")
             let snapshot = try await Stock.call("snapshot",id,token,link)
             guard snapshot.hasPrefix("<!DOCTYPE html>") else { throw DistributionError.message(String(snapshot.prefix(180))) }
-            let file = try await StockSnapshot.save(snapshot,link,id,token,urls,legacy)
+            var prices: Data?
+            if supply && AXIsProcessTrusted() {
+                progress("正在核对代发规格面板，不提交订单…")
+                let picker = try await Stock.call("prices",id,token,link)
+                if picker == "panel" {
+                    for _ in 0..<4 {
+                        try await Task.sleep(nanoseconds: 650_000_000)
+                        prices = await Task.detached { StockSupply.read(id) }.value
+                        if prices != nil { break }
+                    }
+                    guard try await Stock.call("priceCheck",id,token,link) == "panel" else {
+                        throw DistributionError.message("代发面板或来源已变化，已停止")
+                    }
+                }
+            }
+            if supply && prices == nil { progress("未取得可验证的代发规格，保留当前商品页供核对") }
+            let file = try await StockSnapshot.save(snapshot,link,id,token,urls,legacy,prices)
             saved(file, urls.count)
             if only {
                 return "archived"

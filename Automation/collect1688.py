@@ -1,4 +1,7 @@
 """STATIQ offline WebArchive intake. Python 3.9+, beautifulsoup4. No login or browser state."""
+import csv
+from datetime import datetime, timezone, timedelta
+from decimal import Decimal
 import plistlib
 import argparse, hashlib, json, os, re, sys, tempfile
 from pathlib import Path
@@ -24,6 +27,90 @@ def image_url(value):
     u=urlsplit(url)
     if re.fullmatch(r'[a-zA-Z0-9.-]+\.alicdn\.com',u.netloc) and u.scheme in ('http','https') and re.search(r'\.(jpg|jpeg|png|webp|avif)(?:_|$)',u.path,re.I):
         return u._replace(scheme='https',fragment='').geturl()
+
+def package_weights(soup):
+    """Join by exact source label only. Never zip two independently sorted tables."""
+    weights={}
+    for table in soup.select('.module-od-product-pack-info table'):
+        rows=table.select('tr')
+        if not rows: continue
+        keys=[c.get_text(strip=True) for c in rows[0].find_all(['th','td'])]
+        if keys.count('规格')!=1 or keys.count('重量(g)')!=1: continue
+        for row in rows[1:]:
+            cells=[c.get_text(strip=True) for c in row.find_all(['th','td'])]
+            if len(cells)!=len(keys): continue
+            label,weight=cells[keys.index('规格')],cells[keys.index('重量(g)')]
+            weights[label]=weight if label not in weights and re.fullmatch(r'\d+(?:\.\d+)?',weight) else None
+    return weights
+
+def visible_spec(row,label,weight):
+    fields=[el.get_text(strip=True) for el in row.select('.item-price-stock')]
+    prices=[m[1] for f in fields if (m:=re.fullmatch(r'[¥￥]\s*(\d+(?:\.\d+)?)',f))]
+    stocks=[m.groups() for f in fields if (m:=re.fullmatch(r'库存\s*(\d+)\s*([\u4e00-\u9fff]*)',f))]
+    stock,unit=stocks[0] if len(stocks)==1 else (None,None)
+    return dict(label=label,displayPrice=prices[0] if len(prices)==1 else None,
+                displayStock=stock,unit=unit,weightGrams=weight)
+
+def merge_offer(data, model, supply):
+    """Require an exact, one-to-one match across the DOM, offer model and visible chooser."""
+    rows=data['skuRows']
+    def matched(obj):
+        if not isinstance(obj,dict) or obj.get('offerId')!=data['offer']: return None
+        items=obj.get('rows')
+        if not isinstance(items,list) or len(items)!=len(rows): return None
+        mapping={r['label']:r for r in items if isinstance(r,dict) and isinstance(r.get('label'),str)}
+        return mapping if len(mapping)==len(rows) and set(mapping)=={r['label'] for r in rows} else None
+    ids=matched(model)
+    if not ids: return '规格模型缺失或不完整'
+    numbers=[r.get('skuId') for r in ids.values()]
+    if not all(isinstance(v,str) and re.fullmatch('[1-9][0-9]{0,19}',v) for v in numbers) or len(set(numbers))!=len(rows):
+        return '规格编号异常或重复'
+    for r in rows:
+        info=ids[r['label']]
+        if (not re.fullmatch(r'\d{1,10}(?:\.\d{1,2})?',str(info.get('gridPrice')))
+                or not r['displayPrice'] or Decimal(info['gridPrice'])!=Decimal(r['displayPrice'])):
+            return '规格模型和页面价格不一致'
+    for r in rows: r['skuId']=ids[r['label']]['skuId']
+    offers=matched(supply)
+    if not offers or supply.get('mode')!='dxOrder' or supply.get('shipping') not in ('1件包邮','1个包邮'):
+        return '未读取到完整单件包邮面板'
+    try: stamp=datetime.strptime(supply['capturedAt'],'%Y-%m-%dT%H:%M:%SZ')
+    except (KeyError,ValueError,TypeError): return '核价时间不明'
+    stamp=stamp.replace(tzinfo=timezone.utc).astimezone(timezone(timedelta(hours=8)))
+    for r in rows:
+        quote=offers[r['label']]
+        price,stock=quote.get('price'),quote.get('stock')
+        if (not isinstance(price,str) or not re.fullmatch(r'\d{1,10}(?:\.\d{1,2})?',price)
+                or Decimal(price)<=0 or not isinstance(stock,str) or not re.fullmatch(r'\d{1,12}',stock)
+                or quote.get('unit')!=r['unit'] or not r['unit']):
+            return '报价或库存单位不匹配'
+    floors=re.findall(r'1[件个]包邮\s*[¥￥]\s*(\d+(?:\.\d+)?)',' '.join(data.get('consignSummary',[])))
+    if len(floors)!=1 or min(Decimal(o['price']) for o in offers.values())!=Decimal(floors[0]):
+        return '代发最低价与页面单件包邮起价不一致'
+    data['supplySource']={k:supply[k] for k in ('mode','shipping','capturedAt')}
+    for r in rows:
+        quote=offers[r['label']]
+        r.update(supplyPrice=quote['price'],supplyStock=quote['stock'],quoteDate=stamp.date().isoformat())
+    return None
+
+def write_specs(out,data):
+    # These numbers belong to the order grid. A link-wide offer is not a SKU quote.
+    def safe(value):
+        text=str(value) if value is not None else '待核'
+        return "'"+text if text.lstrip().startswith(('=', '+', '-', '@')) else text
+    with (out/'sku.tsv').open('w',encoding='utf-8-sig',newline='') as f:
+        writer=csv.writer(f,delimiter='\t')
+        writer.writerow(['商品ID','颜色','规格','单件代发价','另付运费','运费地区','可供库存','核价日期',
+                         '页面标价','页面库存','单位','包装重量(g)','规格原图','SKU ID','代发面板运费'])
+        for row in data['skuRows']:
+            files=list(dict.fromkeys(data['files'][u] for u in data['colors'][row['label']]
+                       if u in data['files'] and 'thumbnail' not in data['images'][u]))
+            row['images']=files
+            writer.writerow([data['offer'],'无独立颜色维度',safe(row['label']),safe(row.get('supplyPrice')),
+                             '0' if row.get('supplyPrice') else '待核','待核',safe(row.get('supplyStock')),safe(row.get('quoteDate')),
+                             safe(row['displayPrice']),safe(row['displayStock']),safe(row['unit']),
+                             safe(row['weightGrams']),','.join(files) or '待核',safe(row.get('skuId')),
+                             safe(data.get('supplySource',{}).get('shipping'))])
 
 def extract(raw,oid):
     try: html=raw.decode('utf-8-sig')
@@ -102,13 +189,23 @@ def extract(raw,oid):
             walk(obj,True)
     for tag in soup.select('meta[property="og:image"]'): add(tag.get('content'))
     # Studio snapshots preserve rendered SKU rows but strip page scripts.
-    for group in soup.select('.module-od-sku-selection .feature-item'):
+    groups=soup.select('.module-od-sku-selection .feature-item')
+    sku_rows=[]
+    weights=package_weights(soup)
+    for group in groups:
         heading=group.select_one('.feature-item-label')
-        if not heading or not re.search('颜色|花色|配色|color',heading.get_text(strip=True),re.I): continue
+        key=heading.get_text(strip=True).rstrip('：:') if heading else ''
+        single_spec=len(groups)==1 and key=='规格' and not colors
+        if not single_spec and not re.search('颜色|花色|配色|color',key,re.I): continue
+        labels=set()
         for row in group.select('.expand-view-item, button.sku-filter-button'):
             label=row.select_one('.label-name' if 'sku-filter-button' in row.get('class',[]) else '.item-label')
-            if not label: continue
-            color=label.get_text(strip=True) or label.get('title','')
+            color=(label.get_text(strip=True) or label.get('title','').strip()) if label else ''
+            if single_spec:
+                if not color or color in labels: raise ValueError('规格名称缺失或重复，无法逐行匹配')
+                labels.add(color)
+                sku_rows.append(visible_spec(row,color,weights.get(color)))
+            if not color: continue
             img=row.select_one('img')
             sources=[img.get(k) for k in ('data-origin','data-original','data-lazyload-src','data-src','src')] if img else []
             add(sources,'variant',color)
@@ -118,10 +215,12 @@ def extract(raw,oid):
         if not re.search('gallery|mainImage|main-image|preview|sku|detail-desc|desc-img|description|detail-content|mod-detail-bd',path,re.I): continue
         src=next((tag.get(k) for k in ('data-origin','data-original','data-lazyload-src','data-src','src') if tag.get(k)),None)
         sku=re.search('sku',path,re.I)
-        color=tag.get('data-color') or (tag.get('alt') if sku else '')
+        # When an explicit single-axis grid exists, only its own row can bind an image.
+        color='' if sku_rows else (tag.get('data-color') or (tag.get('alt') if sku else ''))
         add(src,'variant' if sku else 'detail' if 'desc' in path else 'gallery',color)
     # Package dimensions have one header per column, not key/value pairs.
-    package_tables={id(t) for t in soup.select('table') if '长(cm)' in t.get_text() and '宽(cm)' in t.get_text()}
+    package_tables={id(t) for t in soup.select('table') if t.find_parent(class_='module-od-product-pack-info')
+                    or ('长(cm)' in t.get_text() and '宽(cm)' in t.get_text())}
     for row in soup.select('tr'):
         if id(row.find_parent('table')) in package_tables: continue
         if any(re.search('recommend|similar',str(a.get('class')),re.I) for a in row.parents): continue
@@ -131,7 +230,25 @@ def extract(raw,oid):
     for block in soup.select('[class*="attribute-item"],[class*="attributeItem"],[class*="prop-item"]'):
         cells=list(block.stripped_strings)
         if len(cells)==2: spec(*cells)
-    return dict(offer=oid,title=title,images=images,colors=colors,specs=specs)
+    result=dict(offer=oid,title=title,images=images,colors=colors,specs=specs)
+    if sku_rows:
+        result['skuRows']=sku_rows
+        tags=soup.select('meta[name="studio-offer-rows"]')
+        if len(tags)==1:
+            try: result['_model']=json.loads(tags[0].get('content',''))
+            except ValueError: pass
+        result['consignSummary']=[x.get_text(' ',strip=True) for x in soup.select('.module-od-consign .od-consign-info')]
+        result['offerSummary']={}
+        for field,selector in (
+            ('orderGrid','.module-od-main-price .od-price-container-onhand'),
+            ('salesDisplay','.module-od-main-price .slick-current'),
+            ('dispatchFrom','.module-od-shipping-services .location'),
+            ('consignStats','.module-od-consign .od-consign-footer'),
+            ('reviews','.module-od-product-evaluation .header-label-desc'),
+        ):
+            node=soup.select_one(selector)
+            if node: result['offerSummary'][field]=node.get_text(' ',strip=True)[:400]
+    return result
 
 def latest_archive(folder):
     files=sorted(((f.stat().st_mtime_ns,f) for f in folder.iterdir()
@@ -169,6 +286,10 @@ def archive_source(path,oid):
         if url not in images: raise ValueError('归档未包含该图片')
         return images[url]
     offline.offer_id=offer(main.get('WebResourceURL',''))
+    extra=archive.get('StudioSupply')
+    if isinstance(extra,bytes) and len(extra)<=1024*1024:
+        try: offline.supply=json.loads(extra)
+        except ValueError: pass
     offline.previews={u[:-6]:b for u,b in images.items() if u.endswith('_b.jpg')}
     return raw,offline
 
@@ -243,9 +364,13 @@ def collect(url,root,source=None,read=None,originals=None):
         data['thumbnail_only' if available else 'missing_colors'].append(color)
         data['skipped_colors'].append(color)
     data['skipped']=max(0,len(queue)-image_limit)
+    if data.get('skuRows'):
+        data['supplyWarning']=merge_offer(data,data.pop('_model',None),getattr(read,'supply',None))
+        write_specs(out,data)
     if data['specs']: (out/'specs.txt').write_text('\n'.join(data['specs']),encoding='utf8')
     (out/'manifest.json').write_text(json.dumps(data,ensure_ascii=False,indent=2),encoding='utf8')
-    print('候选图片',len(seen),'参数',len(data['specs']),'配色',list(data['colors']),'缺图',data['missing_colors'])
+    options=('规格数',len(data['skuRows'])) if data.get('skuRows') else ('配色',list(data['colors']))
+    print('候选图片',len(seen),'参数',len(data['specs']),*options,'缺图',data['missing_colors'])
     if data['thumbnail_only']: print('仅有规格缩略图',data['thumbnail_only'])
     if data['skipped_colors']: print('警告，以下规格缺少原图，跳过不上架',data['skipped_colors'])
     if data['abnormal_colors']: print('异常规格，单独排除',data['abnormal_colors'])

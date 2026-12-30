@@ -38,6 +38,10 @@ def main(tool):
         return result
 
     url = "https://detail.1688.com/offer/123456789.html?test=1&source=cli"
+    quote = check(True, "stock", url, "--supply-prices")
+    assert quote["supplyRequested"] and quote["action"] == "archive" and not quote["submitted"]
+    check(False,"stock",url,"--supply-prices","--submit")
+    check(False,"stock",url,"--supply-prices","--submit-only")
     check(True, "stock", url)
     check(True, "stock", url, "--submit")
     direct = check(True, "stock", url, "--submit-only")

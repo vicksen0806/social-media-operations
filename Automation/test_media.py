@@ -233,3 +233,13 @@ class Launch(unittest.TestCase):
         with patch.object(media.subprocess,'run') as run, self.assertRaises(ValueError):
             media.invoke(cmd,self.root)
         run.assert_not_called()
+
+
+class SupplyMode(unittest.TestCase):
+    def test_never_submit(self):
+        for flag in ['--submit','--submit-only','--supply-prices']:
+            with patch.object(media,'resolve',return_value=('tool','beta3','test')),patch.object(media,'invoke') as invoke, \
+                 patch.object(media.sys,'argv',['media.py','/Tool','stock','https://detail.1688.com/offer/123.html',
+                                                '--supply-prices',flag,'--execute']), redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit): media.main()
+                invoke.assert_not_called()

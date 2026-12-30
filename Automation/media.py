@@ -72,6 +72,17 @@ def add_materials(data, directory):
     manifest = Path(directory) / 'manifest.json'
     if manifest.is_file():
         details = json.loads(manifest.read_text(encoding='utf-8'))
+        if details.get('skuRows'):
+            rows = details['skuRows']
+            data.update(skuTable=str(Path(directory) / 'sku.tsv'), skuCount=len(rows),
+                        skuWithIds=sum(bool(r.get('skuId')) for r in rows),
+                        skuWithSupplyPrices=sum(bool(r.get('supplyPrice')) for r in rows),
+                        supplyWarning=details.get('supplyWarning'),
+                        skuWithImages=sum(bool(r['images']) for r in rows),
+                        skuWithPrices=sum(r['displayPrice'] is not None for r in rows),
+                        skuWithStock=sum(r['displayStock'] is not None for r in rows),
+                        skuWithWeight=sum(r['weightGrams'] is not None for r in rows),
+                        consignSummary=details['consignSummary'], supplyReviewRequired=True)
         if 'skipped_colors' in details:
             data['skippedColors'] = details['skipped_colors']
         if 'abnormal_colors' in details:
@@ -83,6 +94,11 @@ def main():
         raise ValueError('请从应用 launch 入口调用')
     exe, channel, version = resolve(sys.argv[1])
     meta = dict(channel=channel, version=version, executable=str(exe))
+    if sys.argv[2:3] == ['check-supply']:
+        import check_supply
+        result = check_supply.run(sys.argv[3:])
+        print(json.dumps(dict(result, **meta), ensure_ascii=False))
+        return 0 if result['ok'] else 3
     if sys.argv[2:3] == ['verify-note']:
         import verify_note
         result = verify_note.run(sys.argv[3:])
@@ -101,7 +117,7 @@ def main():
             print(json.dumps(result, ensure_ascii=False))
         return 0
     parser = argparse.ArgumentParser(prog='media launch', allow_abbrev=False,
-        description='归档与离线采集参数详见 archive --help、collect --help')
+        description='归档与离线采集参数详见 archive --help、collect --help、check-supply --help')
     parser.add_argument('command', choices=['stock', 'distribute', 'product', 'info'])
     parser.add_argument('source', nargs='?')
     parser.add_argument('--wait-new', action='store_true')
@@ -109,6 +125,7 @@ def main():
     parser.add_argument('--replace', action='store_true')
     parser.add_argument('--submit', action='store_true')
     parser.add_argument('--submit-only', action='store_true')
+    parser.add_argument('--supply-prices', action='store_true')
     parser.add_argument('--target', action='append', default=[])
     parser.add_argument('--id')
     parser.add_argument('--article')
@@ -117,6 +134,8 @@ def main():
     parser.add_argument('--skip-sku', action='append', default=[])
     parser.add_argument('--review-token')
     args = parser.parse_args(sys.argv[2:])
+    if args.supply_prices and (args.command!='stock' or args.submit or args.submit_only or sys.argv.count('--supply-prices')!=1):
+        parser.error('--supply-prices 只用于单次保存，禁止提交')
     if args.submit_only and (args.command != 'stock' or args.submit):
         parser.error('--submit-only 仅限 stock，不能与 --submit 同用')
     if args.review_token is not None and (args.command, args.source) != ('product', 'return'):
@@ -137,7 +156,7 @@ def main():
     if args.command == 'info':
         if len(sys.argv) != 3:
             parser.error('info 不接受额外参数')
-        print(json.dumps(dict(meta, ok=True, stockSubmitOnly=True, skipMissingSku=True, verifySkuID=True,
+        print(json.dumps(dict(meta, ok=True, stockSubmitOnly=True, supplyPrices=True, skipMissingSku=True, verifySkuID=True,
                               isolateAbnormalSpecs=True, pendingNote=True, productImagesOnly=True)))
         return 0
     if not args.source or args.source.startswith('--'):
@@ -201,6 +220,7 @@ def main():
         if not re.fullmatch(r'https://detail\.1688\.com/offer/[1-9][0-9]{0,19}\.html(?:[?#].*)?', args.source):
             parser.error('请输入完整的 1688 HTTPS 商品详情链接')
         oid = offer(args.source)
+        if args.supply_prices: cmd.append('--supply-prices')
         if args.target:
             parser.error('铺货仅支持固定店铺')
         if args.submit or args.submit_only:
@@ -249,6 +269,7 @@ def main():
         expected = ('submitted' if (args.submit or args.submit_only) else 'archived') if args.execute else 'checked'
         action = 'submit-only' if args.submit_only else ('submit' if args.submit else 'archive')
         wrong_mode = (data.get('action') != action or data.get('archiveRequested') is not (not args.submit_only)
+                      or (args.supply_prices and data.get('supplyRequested') is not True)
                       or data.get('submitted') is not (args.execute and action != 'archive')
                       or ((args.submit_only or not args.execute) and ('archive' in data or 'materials' in data)))
         if (wrong_mode or data.get('status') != expected or data.get('offerID') != oid or data.get('store') != 'STATIQ的店'

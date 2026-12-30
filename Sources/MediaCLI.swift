@@ -6,7 +6,7 @@ import AppKit
     media launch product return --id ID --review-token TOKEN
     media launch product images --project DIR --id ID [--execute]
     media launch verify-note DIR
-    media stock URL [--submit | --submit-only] [--execute]
+    media stock URL [--submit | --submit-only | --supply-prices] [--execute]
     media product inspect [--id ID [--project DIR] | --article CODE | --project DIR]
     media product bind --project DIR --id ID --sku NAME=main-001.png [--sku ...] [--skip-sku NAME ...] [--replace]
     media product fill --project DIR [--execute]
@@ -48,7 +48,7 @@ import AppKit
                               ["first","second"].contains(pair[1]), !targets.contains(where: { $0.0 == target })
                         else { throw DistributionError.message("无效或重复的目标 " + target) }
                         targets.append((target, platform, pair[1] == "first" ? .first : .second))
-                    } else if !(flag == "--execute" || (stock && (flag == "--submit" || flag == "--submit-only")) || (!stock && flag == "--declare-ai")) || !flags.insert(flag).inserted {
+                    } else if !(flag == "--execute" || (stock && ["--submit","--submit-only","--supply-prices"].contains(flag)) || (!stock && flag == "--declare-ai")) || !flags.insert(flag).inserted {
                         throw DistributionError.message(usage)
                     }
                 }
@@ -69,6 +69,9 @@ import AppKit
                     let direct = flags.contains("--submit-only")
                     guard !(direct && flags.contains("--submit")) else { throw DistributionError.message(usage) }
                     let submit = direct || flags.contains("--submit")
+                    let supply = flags.contains("--supply-prices")
+                    guard !(submit && supply) else { throw DistributionError.message(usage) }
+                    if supply { output["supplyRequested"] = true }
                     output["archiveRequested"] = !direct
                     if !execute { output["submitted"] = false }
                     output["offerID"] = id
@@ -86,7 +89,7 @@ import AppKit
                         throw DistributionError.message("已有提交记录，请先在 1688 核查，CLI 不重复提交。")
                     }
                     if execute {
-                        let result = try await Stock.run(link, id: id, only: !submit, direct: direct, progress: { log($0) },
+                        let result = try await Stock.run(link, id: id, only: !submit, direct: direct, supply: supply, progress: { log($0) },
                             saved: { file, count in
                                 output["archive"] = file.path
                                 output["images"] = count

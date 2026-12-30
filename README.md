@@ -47,6 +47,24 @@
 
 运行 `python3 Tests/cli.py ./media` 验证离线契约。
 
+### 离线提取单一规格表
+
+0.1.32（构建 33，CLI 10）新增单件代发核价。每次采集运行 `./media launch stock "$URL" --supply-prices`，预检后加 `--execute`。仅用于保存，禁止与提交选项同用。每次新建 Downloads 网页文件，仅采信本次命令的回执。商品页面的单组规格按名称读取 SKU 编号，并保存到文档 meta。仅在已有辅助功能权限、未选任何数量、单件包邮且代发选择入口唯一时打开官方面板。只核对当前账号、商品、dxOrder 模式下的可见报价，不操作面板内按钮。WebArchive 中的 StudioSupply 保存报价时间及规格数据，不保留整个面板或账号信息。
+
+离线按完整名称、编号和单位一一核对，最低价须与单件起价一致。用 skuWithIds、skuWithSupplyPrices 和 supplyWarning 检查缺项，不能仅根据 ok 判断。单件包邮按面板计另付运费 0，具体目的地、偏远地区例外及实供仍须核实。
+
+用 `./media launch stock "$URL"` 预检，确认 action 为 archive、profile 为 second、商品编号一致且 submitted 为 false 后，加上 `--execute` 仅保存。已有网页归档可直接用 `./media launch collect "$URL" --webarchive "$FILE"` 离线重读。archive 已返回而 materialError 非空时保留原文件。修复解析后只重读，避免重复访问。
+
+单一「规格」组会额外生成 sku.tsv。用回执中的 skuCount、skuWithPrices、skuWithStock、skuWithWeight、skuWithImages 核对覆盖率。manifest.json 的 skuRows 按原名对应包装重量及原图，多个规格可以共用一图。缺图和缩略图沿用原有检查。offerSummary 和 consignSummary 保留页面摘要。页面标价、页面库存和链接级代发起价不能直接填入单件代发报价及可供库存。supplyReviewRequired 为真时须按规格另核。
+
+### 离线核对单件代发报价
+
+在源码目录运行 `python3 -B Automation/check_supply.py 商品ID 报价表.tsv`。包含此功能的构建也可用 `./media launch check-supply 商品ID 报价表.tsv`。只读本地 UTF-8 CSV 或 TSV，不读取网页、不修改商品。
+
+表头需要「商品ID、颜色、规格、单件代发价、另付运费、运费地区、可供库存、核价日期」。单一颜色或规格填供应商原名。单件包邮的另付运费填 0，金额单位为元，核价日期用 YYYY-MM-DD。未知填待核，批发价、历史价或估算运费可放在额外列，不参与计算。
+
+每张表只放同一商品、同一目的地的报价。状态 0 表示所列行字段齐备且为当日数据，3 表示有待核项，1 表示文件或数据错误。结果不能证明货源齐全或库存实时有效，零库存仍须停卖。
+
 ### 国内视频的分平台话题
 
 从 CLI 9 起，视频预检会返回 `videoTopics`。对视频项目，在发布文案分区外单列以下内容。只填写本次需要的平台，话题与正文分开保存。若存在「## 话题」，本次选中的国内视频平台都需要一段非空话题。无该分区的旧项目保留原行为。图文模式不变。

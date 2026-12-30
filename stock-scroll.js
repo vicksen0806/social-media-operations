@@ -68,7 +68,69 @@
     return state.stable>=7 ? signature : 'wait'
   }
   if(action!=='snapshot'||!loaded||!reached||state.stable<7||state.signature!==signature||state.boundary!==boundary) return '页面或详情图仍在变化，请重试'
+  // WebKit serializes markup, not the initial SKU model. Retain only the
+  // product fields that can be joined back to a unique visible offer row.
+  function captureOfferRows(doc,offerId){
+    const labels=Array.from(doc.querySelectorAll('.module-od-sku-selection .expand-view-item .item-label'),n=>n.textContent.trim())
+    if(!labels.length||labels.length>500||new Set(labels).size!==labels.length)return null
+    const candidates=new Map()
+    for(const script of doc.querySelectorAll('script:not([src])')){
+      const text=script.textContent||''
+      if(text.length>5000000||!text.includes('skuInfoMap'))continue
+      const ids=new Set(Array.from(text.matchAll(/"offerId"\s*:\s*"?(\d+)"?(?=\s*[,}])/g),m=>m[1]))
+      if(ids.size!==1||!ids.has(offerId))continue
+      for(const match of text.matchAll(/"skuModel"\s*:\s*(?=\{)/g)){
+        // Only the main model. Do not adopt a bare or nested recommendation map.
+        const parents=[]
+        for(const token of text.slice(0,match.index).matchAll(/"(?:\\.|[^"\\])*"\s*:\s*[\[{]|"(?:\\.|[^"\\])*"|[\[\]{}]/g)){
+          const value=token[0]
+          if(value.endsWith('{')||value.endsWith('['))parents.push(value)
+          else if(value==='}'||value===']')parents.pop()
+        }
+        if(parents.some(k=>k.endsWith('[')||/recommend|related|similar|advert|guess|otherOffer|shopOffer/i.test(k)))continue
+        const start=match.index+match[0].length
+        let depth=0, quoted=false, map
+        for(let pos=start;pos<text.length&&pos<start+1500000;pos++){
+          const c=text[pos]
+          if(quoted){if(c==='\\')pos++;else if(c==='"')quoted=false;continue}
+          if(c==='"')quoted=true
+          if(c==='{')depth++
+          if(c==='}'&&--depth===0){
+            try{
+              const model=JSON.parse(text.slice(start,pos+1))
+              if(Array.isArray(model.skuProps)&&model.skuProps.length===1)map=model.skuInfoMap
+            }catch{}
+            break
+          }
+        }
+        if(!map||Object.keys(map).length!==labels.length)continue
+        const items=[]
+        for(const name of labels){
+          if(!Object.prototype.hasOwnProperty.call(map,name))break
+          const r=map[name]
+          if(!r||r.specAttrs!==name||!/^\d{1,20}$/.test(String(r.skuId))||
+              (typeof r.skuId==='number'&&!Number.isSafeInteger(r.skuId)))break
+          const pair={label:name,skuId:String(r.skuId)}
+          if(/^\d{1,12}$/.test(String(r.canBookCount)))pair.canBookCount=String(r.canBookCount)
+          if(/^\d{1,10}(?:\.\d{1,2})?$/.test(String(r.price)))pair.gridPrice=String(r.price)
+          items.push(pair)
+        }
+        if(items.length===labels.length&&new Set(items.map(r=>r.skuId)).size===labels.length)
+          candidates.set(JSON.stringify(items),items)
+      }
+    }
+    if(candidates.size!==1)return null
+    return {offerId,rows:candidates.values().next().value}
+  }
   const root=document.documentElement.cloneNode(true)
+  const model=captureOfferRows(document,id)
+  root.querySelectorAll('meta[name="studio-offer-rows"]').forEach(el=>el.remove())
+  if(model){
+    const meta=document.createElement('meta')
+    meta.name='studio-offer-rows'
+    meta.content=JSON.stringify(model)
+    root.querySelector('head').append(meta)
+  }
   const target=root.querySelector('#description .html-description')
   const block=document.createElement('div')
   block.className='html-description'

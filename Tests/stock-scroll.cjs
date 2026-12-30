@@ -1,5 +1,17 @@
 const test=require('node:test'),assert=require('node:assert/strict'),vm=require('node:vm')
 const src=require('fs').readFileSync(require('path').join(__dirname,'../stock-scroll.js'),'utf8')
+test('join only the primary single-axis model to the visible labels',()=>{
+ const capture=vm.runInNewContext('('+src.slice(src.indexOf('function captureOfferRows'),src.indexOf('  const root=document.documentElement'))+')')
+ const skuInfoMap={S:{specAttrs:'S',skuId:'123',price:'1.02'},M:{specAttrs:'M',skuId:'456',price:'2.03'}}
+ const skuModel={skuProps:[{prop:'规格'}],skuInfoMap}
+ function read(data){
+   return capture({querySelectorAll:q=>q.startsWith('script')?[{textContent:JSON.stringify(data)}]:[{textContent:'S'},{textContent:'M'}]},'87')
+ }
+ assert.equal(read({offerId:87,skuModel}).rows[1].skuId,'456')
+ for(const data of [{offerId:87,recommendations:[{id:88,skuInfoMap}]},
+   {offerId:87,recommend:{id:88,skuModel}},{offerId:87,recommendations:[{id:88,skuModel}]},
+   {offerId:88,skuModel},{offerId:87,skuInfoMap}]) assert.equal(read(data),null)
+})
 function fixture(){
  const page={scrollHeight:3000}, img={complete:false,naturalWidth:640,naturalHeight:750,currentSrc:'https://cbu01.alicdn.com/a.jpg'}
  const nodes=[img]

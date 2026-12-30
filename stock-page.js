@@ -35,6 +35,35 @@
   if (state.submitted) return '已点击单店铺货，请勿重复提交';
   if (dialogs.length) return '请先处理 1688 提示框';
   const drawers = panels('confirmshop', '#shop-drawer-confirmshop');
+  if (action === 'priceCheck') {
+    if (!state.priceOpened || state.opened || drawers.length) return 'changed';
+    const frames = all(document,'.od-fullscreen-drawer iframe').filter(shown);
+    if (!frames.length) return 'wait';
+    if (frames.length !== 1) return 'changed';
+    const u = new URL(frames[0].src, location.href);
+    return u.origin === 'https://air.1688.com' && u.pathname === '/app/upkg-solution/od-panel/sku-panel.html'
+      && u.searchParams.getAll('offerId').length === 1 && u.searchParams.get('offerId') === id
+      && u.searchParams.getAll('actionType').length === 1 && u.searchParams.get('actionType') === 'dxOrder'
+      ? 'panel' : 'changed';
+  }
+  if (state.priceOpened) return '已查看代发规格，禁止继续操作';
+  if (action === 'prices') {
+    // Only the empty detail-page chooser. Never click a control inside the frame.
+    const groups = all(document,'.module-od-sku-selection .feature-item');
+    const rows = all(document,'.module-od-sku-selection .expand-view-item');
+    const buttons = all(document,'#consign .od-consign-action button[data-click="DX_ORDER"][type="button"]').filter(shown);
+    if (state.opened || drawers.length || groups.length !== 1 || label(groups[0].querySelector('.feature-item-label')) !== '规格'
+        || rows.length < 2 || rows.length > 500 || buttons.length !== 1 || buttons[0].disabled
+        || label(buttons[0]) !== '代发下单' || buttons[0].closest('form,a')
+        || !all(document,'.od-consign-price-info li').some(el=>/^1[个件]包邮/.test(label(el)))
+        || all(document,'.module-od-sku-selection input.ant-input-number-input').length !== rows.length
+        || rows.some(r=>!['','0'].includes(r.querySelector('input.ant-input-number-input')?.value))
+        || all(document,'dialog[open],[role="dialog"],.od-fullscreen-drawer iframe,.module-od-sku-selection .selected,.module-od-sku-selection [aria-selected="true"]').some(shown))
+      return 'unsupported';
+    state.priceOpened = true;
+    buttons[0].click();
+    return 'viewing';
+  }
   if (action === 'ready' || action === 'open') {
     if (state.opened || drawers.length) return '店铺面板已打开，请勿重复操作';
     const buttons = all(document, '#consign button[data-click="CONSIGN_DF"]')

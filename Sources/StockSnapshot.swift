@@ -24,7 +24,7 @@ import ImageIO
             }
         }
     }
-    static func save(_ html: String,_ link:String,_ id:String,_ token:String,_ urls:[String],_ legacy:[Details.Legacy]) async throws -> URL {
+    static func save(_ html: String,_ link:String,_ id:String,_ token:String,_ urls:[String],_ legacy:[Details.Legacy],_ prices:Data? = nil) async throws -> URL {
         guard let url = URL(string:link), Stock.offer(link) == id else { throw DistributionError.message("商品链接无效") }
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
@@ -59,6 +59,7 @@ import ImageIO
         // load(data:) may give the main document an internal URL. Keep its verified Safari source.
         main["WebResourceURL"] = link
         plist["WebMainResource"] = main
+        if let prices { plist["StudioSupply"] = prices }
         let archive = try PropertyListSerialization.data(fromPropertyList:plist,format:.binary,options:0)
         let file = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads")
             .appendingPathComponent("1688-" + id + "-" + token.prefix(8) + ".webarchive")
