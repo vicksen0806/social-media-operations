@@ -8,6 +8,8 @@
 
 ## Skill 管理
 
+0.1.35（构建 36，CLI 10）修复新建对话首页无法识别输入框的问题。新建对话和已有对话均可点击技能正文插入引用。
+
 0.1.33（构建 34，CLI 10）新增个人技能管理与 Codex 聊天框引用。个人清单和技能文件仅保存在本机，安装包不附带个人数据。
 
 「Skill 管理」只显示自己登记的个人技能。先在 Codex 导入自制技能，再点「添加自建」，从 `~/.codex/skills` 或 `~/.agents/skills` 选择一个或多个技能文件夹或 SKILL.md。工具通过 [Codex App Server](https://developers.openai.com/codex/app-server/) 的 `skills/list` 核对已启用的个人路径。目录中也可能包含下载内容，作者身份由登记人确认，刷新只更新已有条目，不自动收录其他技能。系统技能与插件目录不能加入。
@@ -28,7 +30,7 @@
 
 首次使用点「打开授权设置」。macOS 27.3 起，进入「隐私与安全性」的 System & App Protection Override，点「＋」从 Recently Requested 中选当前版本的 Social Media Operations。如果找不到，点「定位应用」核对路径，手动添加。选 Choose Apps，再添加 ChatGPT.app（Codex）。若当前为 Ask First 且工具仍提示未授权，可在本应用的详情中仅将 ChatGPT 设为 Always，按系统提示在本机验证。该授权允许工具控制所选应用，随时可在此撤销。较早系统在「隐私与安全性 → 辅助功能」中允许当前版本。切回工具后重试。若无法确认目标窗口、聊天框或选区，工具会停止，先点一下聊天框并取消选区再试。
 
-客户端兼容性检查见 [Codex 技能](https://developers.openai.com/codex/skills/)、[App Server](https://developers.openai.com/codex/app-server/) 和 [Apple 按应用授权说明](https://support.apple.com/en-us/149699)。富文本引用依赖桌面端编辑器格式，纯文本保留 `$技能名`。升级后用独立空白 Codex 窗口，输入样例草稿，依次点两个技能，检查图标、名称、原文和未发送状态。测试搜索框、内嵌网页、存在选区时不会误写。自动插入会暂用剪贴板，若期间未发生其他复制则恢复。手动复制会替换剪贴板。
+客户端兼容性检查见 [Codex 技能](https://developers.openai.com/codex/skills/)、[App Server](https://developers.openai.com/codex/app-server/) 和 [Apple 按应用授权说明](https://support.apple.com/en-us/149699)。富文本引用依赖桌面端编辑器格式，纯文本保留 `$技能名`。升级后分别测试新建对话首页（Do anything）和已有对话（Work with Codex）。在各自空白的输入框中输入样例草稿，依次点两个技能，检查图标、名称、原文和未发送状态。测试搜索框、内嵌网页、存在选区时不会误写。自动插入会暂用剪贴板，若期间未发生其他复制则恢复。手动复制会替换剪贴板。
 
 ```sh
 out="$(mktemp -d)"

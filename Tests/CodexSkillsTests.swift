@@ -30,7 +30,20 @@ import Foundation
             ("AXTextField", ["ProseMirror"], "Search Codex", false),
             ("AXTextArea", ["ql-editor"], "Work with Codex", false),
             ("AXTextArea", ["ProseMirror"], "ChatGPT", false)
-        ] { precondition(CodexComposer.accepts(role: role, classes: classes, label: label) == expected) }
+        ] { precondition(CodexComposer.accepts(role: role, classes: classes, label: label, layout: .thread, scheme: "app") == expected) }
+        let home = CodexComposer.Layout(classes: ["group/home-composer-layout"])
+        let thread = CodexComposer.Layout(classes: ["after:h-(--thread-composer-bottom-inset)"])
+        precondition(home == .home && thread == .thread)
+        precondition(CodexComposer.Layout(classes: ["fake-group/home-composer-layout"]) == nil)
+        func matches(_ layout: CodexComposer.Layout?, _ label: String = "Do anything",
+                     scheme: String? = "app", role: String = "AXTextArea", classes: [String] = ["ProseMirror"]) -> Bool {
+            CodexComposer.accepts(role: role, classes: classes, label: label, layout: layout, scheme: scheme)
+        }
+        precondition(matches(home) && matches(thread, "Work with Codex"))
+        precondition(!matches(nil) && !matches(thread) && !matches(home, "Do anything else"))
+        precondition(!matches(home, "ChatGPT") && !matches(home, "ChatGPT with Codex"))
+        precondition(!matches(home, scheme: "https") && !matches(thread, "Work with Codex", scheme: nil))
+        precondition(!matches(home, role: "AXTextField") && !matches(home, classes: ["editor"]))
         print("Skill inventory, aliases, rich mention and editor checks passed")
         if CommandLine.arguments.contains("--local") {
             let board = NSPasteboard.withUniqueName()

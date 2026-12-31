@@ -65,29 +65,40 @@ extension CodexSkill {
         return (value as! AXUIElement)
     }
 
-    static func accepts(role: String, classes: [String], label: String) -> Bool {
-        guard role == "AXTextArea", classes.contains("ProseMirror"),
+    enum Layout {
+        case home, thread
+
+        init?(classes: [String]) {
+            if classes.contains("group/home-composer-layout") { self = .home }
+            else if classes.contains(where: { $0.contains("thread-composer") }) { self = .thread }
+            else { return nil }
+        }
+    }
+
+    static func accepts(role: String, classes: [String], label: String, layout: Layout?, scheme: String?) -> Bool {
+        guard scheme == "app", let layout, role == "AXTextArea", classes.contains("ProseMirror"),
               !label.localizedCaseInsensitiveContains("ChatGPT") else { return false }
+        if layout == .home && label.trimmingCharacters(in: .whitespacesAndNewlines)
+            .caseInsensitiveCompare("Do anything") == .orderedSame { return true }
         return ["Codex", "Ask for follow-up changes", "提出后续变更要求", "要求提供后续变更"].contains {
             label.localizedCaseInsensitiveContains($0)
         }
     }
 
     private static func isComposer(_ node: AXUIElement) -> Bool {
-        guard accepts(role: read(node,"AXRole") as? String ?? "",
-                      classes: read(node,"AXDOMClassList") as? [String] ?? [],
-                      label: read(node,"AXDescription") as? String ?? read(node,"AXTitle") as? String ?? "")
-        else { return false }
-        // Exclude embedded browsers, document editors and other ProseMirror views.
-        var parent = node, composer = false
+        let role = read(node,"AXRole") as? String ?? ""
+        guard role == "AXTextArea" else { return false }
+        // Use the nearest composer layout and stop at the first web area, including embedded browsers.
+        var parent = node, layout: Layout?
         for _ in 0..<48 {
             guard let next = element(parent,"AXParent") else { return false }
             parent = next
             if read(parent,"AXRole") as? String == "AXWebArea" {
-                return composer && (read(parent,"AXURL") as? URL)?.scheme == "app"
+                return accepts(role: role, classes: read(node,"AXDOMClassList") as? [String] ?? [],
+                               label: read(node,"AXDescription") as? String ?? read(node,"AXTitle") as? String ?? "",
+                               layout: layout, scheme: (read(parent,"AXURL") as? URL)?.scheme)
             }
-            let classes = read(parent,"AXDOMClassList") as? [String] ?? []
-            if classes.contains(where: { $0.contains("thread-composer") }) { composer = true }
+            if layout == nil { layout = Layout(classes: read(parent,"AXDOMClassList") as? [String] ?? []) }
         }
         return false
     }
@@ -147,6 +158,7 @@ extension CodexSkill {
             target = focused
         } else {
             guard let editor = findEditor(in: window), app.isActive,
+                  let current = element(ax,"AXFocusedWindow"), CFEqual(current, window),
                   AXUIElementSetAttributeValue(editor, "AXFocused" as CFString, kCFBooleanTrue) == .success
             else { return failure }
             target = editor
