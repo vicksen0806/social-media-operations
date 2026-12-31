@@ -94,6 +94,11 @@ def main():
         raise ValueError('请从应用 launch 入口调用')
     exe, channel, version = resolve(sys.argv[1])
     meta = dict(channel=channel, version=version, executable=str(exe))
+    if sys.argv[2:3] == ['listing-images']:
+        import listing_images
+        result = listing_images.run(sys.argv[3:])
+        print(json.dumps(dict(result, **meta), ensure_ascii=False))
+        return 0 if result['ok'] else 3
     if sys.argv[2:3] == ['check-supply']:
         import check_supply
         result = check_supply.run(sys.argv[3:])
@@ -117,7 +122,7 @@ def main():
             print(json.dumps(result, ensure_ascii=False))
         return 0
     parser = argparse.ArgumentParser(prog='media launch', allow_abbrev=False,
-        description='归档与离线采集参数详见 archive --help、collect --help、check-supply --help')
+        description='归档与离线采集参数详见 archive --help、collect --help、listing-images --help、check-supply --help')
     parser.add_argument('command', choices=['stock', 'distribute', 'product', 'info'])
     parser.add_argument('source', nargs='?')
     parser.add_argument('--wait-new', action='store_true')
@@ -157,7 +162,7 @@ def main():
         if len(sys.argv) != 3:
             parser.error('info 不接受额外参数')
         print(json.dumps(dict(meta, ok=True, stockSubmitOnly=True, supplyPrices=True, skipMissingSku=True, verifySkuID=True,
-                              isolateAbnormalSpecs=True, pendingNote=True, productImagesOnly=True)))
+                              isolateAbnormalSpecs=True, pendingNote=True, productImagesOnly=True, listingImages=1)))
         return 0
     if not args.source or args.source.startswith('--'):
         parser.error('缺少链接、项目路径或商品操作')

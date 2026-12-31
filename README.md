@@ -186,6 +186,19 @@ python3 -B Tests/product-binding.py ./media
 
 采集时只排除已加载完成、原始宽高均为 1 像素、带 usemap 的阿里图片库热区图。如果有候选原图地址则保留检查。其他图片必须全部加载，且至少有一张有效详情图。检查失败时显示首个异常元素的序号、尺寸和原因。
 
+## 商品图离线审阅
+
+0.1.34（构建 35，CLI 10）新增商品图离线审阅。当 `launch info` 返回 `listingImages=1` 时，可按单款工作表核对本地交付图，输出按图序和完整 SKU ID 排列的 JSON 清单。首次检查可加 `--proof` 新建可放大的本地 HTML，不覆盖同名文件。图片保持原位，页面引用本机文件。复查时传入确认时记录的完整 `imageVersion`，换图、换规格和换序会被拦截。命令只读原件，不触发上传或提交。
+
+```sh
+./media launch listing-images --offer "$ID" --table "$DIR/listing.tsv" --folder "$VERSION" --proof "$VERSION/review.html"
+./media launch listing-images --offer "$ID" --table "$DIR/listing.tsv" --folder "$VERSION" --final --expected "$HASH"
+```
+
+- UTF-8 TSV 列为「商品ID」「SKU ID」「规格」「报价状态」「目标库存」，可带「颜色」「单位」。仅收录「试算」且目标库存大于零的行，排除「停用」，待核或重复编号会中止。`--final` 逐项核对「终稿规格图」的绝对路径或工作表相对路径。
+- 版本目录的 `images/` 仅放 JPG、PNG，每张最多 2 MiB。主图 `main-01` 至 `main-05`、详情图 `detail-01` 至 `detail-06` 为 1080×1440，每个可用规格一张 `sku-完整ID`，800×800。旧版数字序号图须带版本目录下的 `manifest.tsv`，列为「终稿」（如 `images/sku-01.jpg`）、「SKU ID」（主图和详情图留空）、「SHA256」，可带「用途或规格」。清单须覆盖所有图片。
+- 编号按字符串处理。成功退出码 0，错误退出码 3，核对失败不生成审阅页。内容相同的图片列入 `warnings`。请人工检查实物一致性、图中文字、规格与裁切。版本校验无法代替审稿。
+
 ## 单独铺货
 
 从 0.1.26 开始，完整上新仍用 `--submit` 保存并铺货。单独铺货仅供明确指定时使用，归档失败不自动改走此路径。预检三个模式都应返回 `submitted=false` 和各自的 action、archiveRequested。

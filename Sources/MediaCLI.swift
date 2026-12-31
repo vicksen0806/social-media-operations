@@ -3,6 +3,8 @@ import AppKit
 @MainActor enum MediaCLI {
     static let usage = """
     media launch info | archive | collect | stock | product | distribute
+    media launch listing-images --offer ID --table FILE --folder DIR [--proof FILE.html] [--final] [--expected HASH]
+    离线核对图序、规格与确认版本，按需生成本地审图页。
     media launch product return --id ID --review-token TOKEN
     media launch product images --project DIR --id ID [--execute]
     media launch verify-note DIR
