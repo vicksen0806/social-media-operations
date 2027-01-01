@@ -83,6 +83,8 @@ def add_materials(data, directory):
                         skuWithStock=sum(r['displayStock'] is not None for r in rows),
                         skuWithWeight=sum(r['weightGrams'] is not None for r in rows),
                         consignSummary=details['consignSummary'], supplyReviewRequired=True)
+        elif details.get('supplyWarning'):
+            data.update(supplyWarning=details['supplyWarning'], supplyReviewRequired=True)
         if 'skipped_colors' in details:
             data['skippedColors'] = details['skipped_colors']
         if 'abnormal_colors' in details:

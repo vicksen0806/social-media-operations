@@ -1,10 +1,11 @@
 import Cocoa
 import ApplicationServices
 
-/// Read the visible price chooser only. No clicks, input, or requests for system permission.
+/// Only AXPress an exact, empty-quantity color filter. Never select units or transact.
 enum StockSupply {
     struct Row: Codable {
         let label, price, stock, unit: String
+        var color: String?
     }
     struct Quote: Codable {
         let offerId, mode, shipping, capturedAt: String
@@ -32,7 +33,44 @@ enum StockSupply {
                      capturedAt:Date().ISO8601Format(), rows:rows)
     }
 
-    static func read(_ id: String) -> Data? {
+    struct Page {
+        let quote: Quote
+        let current: String?
+        let filters: [String:AXUIElement]
+    }
+
+    static func validFilters(_ names: [String], _ expected: [String]) -> Bool {
+        names == expected && names.count <= 50 && Set(names).count == names.count &&
+        names.allSatisfy { !$0.isEmpty && $0.count <= 120 &&
+            $0.range(of:"下单|购买|采购|确定|确认|提交|购物车|支付|铺货|结算|加购|登录|验证|立即|领取|授权",options:.regularExpression) == nil }
+    }
+
+    static func read(_ id: String, colors: [String]) -> Data? {
+        guard validFilters(colors,colors) else { return nil }
+        let deadline = Date().addingTimeInterval(65)
+        func loaded(_ name: String?) -> Page? {
+            for _ in 0..<4 {
+                if Date() > deadline { return nil }
+                Thread.sleep(forTimeInterval:0.50)
+                if let page = inspect(id, colors:colors), name == nil || page.current == name { return page }
+            }
+            return nil
+        }
+        guard var page = loaded(nil) else { return nil }
+        let first = page.quote
+        var rows = first.rows
+        for name in colors.filter({ $0 != page.current }) {
+            guard Date() < deadline, let button = page.filters[name],
+                  AXUIElementPerformAction(button, kAXPressAction as CFString) == .success,
+                  let next = loaded(name), next.quote.shipping == first.shipping else { return nil }
+            rows += next.quote.rows
+            page = next
+        }
+        return try? JSONEncoder().encode(Quote(offerId:id,mode:first.mode,shipping:first.shipping,
+                                               capturedAt:first.capturedAt,rows:rows))
+    }
+
+    static func inspect(_ id: String, colors: [String]) -> Page? {
         func attribute(_ element: AXUIElement, _ name: String) -> AnyObject? {
             var raw: CFTypeRef?
             guard AXUIElementCopyAttributeValue(element, name as CFString, &raw) == .success else { return nil }
@@ -45,6 +83,8 @@ enum StockSupply {
         let window = focused as! AXUIElement
         guard let title = attribute(window,"AXTitle") as? String, title.hasPrefix("Second Account — ") else { return nil }
         var count = 0, panels = 0, lines = [String]()
+        var buttons = [(String,AXUIElement)](), quantities = [String]()
+        var invalid = false
         func walk(_ node: AXUIElement, _ depth: Int, _ item: Bool, _ panel: Bool) {
             count += 1
             guard count <= 8000, depth < 48 else { return }
@@ -63,6 +103,17 @@ enum StockSupply {
                     inside = true
                 } else { return }
             }
+            if inside && !colors.isEmpty {
+                if role == "AXButton" && lines.last == "颜色" {
+                    let name = attribute(node,"AXTitle") as? String ?? ""
+                    guard depth > 0, attribute(node,"AXEnabled") as? Bool == true else { invalid = true; return }
+                    buttons.append((name,node))
+                }
+                if role == "AXIncrementor" {
+                    quantities.append(attribute(node,"AXValue").map { String(describing:$0) } ?? "?")
+                }
+                if role == "AXTextField" { invalid = true }
+            }
             if inside && role == "AXStaticText", let raw = attribute(node,"AXValue") as? String {
                 let text = raw.trimmingCharacters(in:.whitespacesAndNewlines)
                 if !text.isEmpty { lines.append(text) }
@@ -74,6 +125,21 @@ enum StockSupply {
         }
         walk(window,0,false,false)
         guard panels == 1, count <= 8000, let quote = parse(lines,id:id) else { return nil }
-        return try? JSONEncoder().encode(quote)
+        if colors.isEmpty {
+            guard !lines.contains("颜色") else { return nil }
+            return Page(quote:quote,current:nil,filters:[:])
+        }
+        guard !invalid, validFilters(buttons.map { $0.0 },colors),
+              quantities.count == quote.rows.count, quantities.allSatisfy({ $0 == "0" }),
+              lines.count > 2, lines[1] == "选择商品规格", colors.contains(lines[0]),
+              lines.filter({ $0 == "颜色" }).count == 1,
+              let heading = lines.firstIndex(of:"颜色"), heading+1 < lines.count, lines[heading+1] == "规格",
+              !lines.contains(where: { $0.contains("安全验证") || $0.contains("请登录") }),
+              attribute(AXUIElementCreateApplication(browser.processIdentifier),"AXFocusedWindow").map({ CFEqual($0,window) }) == true,
+              attribute(window,"AXTitle") as? String == title else { return nil }
+        let tagged = quote.rows.map { row in var r=row; r.color=lines[0]; return r }
+        return Page(quote:Quote(offerId:id,mode:quote.mode,shipping:quote.shipping,
+                                capturedAt:quote.capturedAt,rows:tagged),
+                    current:lines[0],filters:Dictionary(uniqueKeysWithValues:buttons))
     }
 }

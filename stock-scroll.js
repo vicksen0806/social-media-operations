@@ -73,6 +73,31 @@
   function captureOfferRows(doc,offerId){
     const labels=Array.from(doc.querySelectorAll('.module-od-sku-selection .expand-view-item .item-label'),n=>n.textContent.trim())
     if(!labels.length||labels.length>500||new Set(labels).size!==labels.length)return null
+    function paired(model){
+      const [first,second]=model.skuProps
+      if(first.prop!=='颜色'||second.prop!=='规格')return
+      const colors=first.value.map(x=>x.name),sizes=second.value.map(x=>x.name)
+      const buttons=Array.from(doc.querySelectorAll('.module-od-sku-selection button.sku-filter-button'))
+      const visible=buttons.map(b=>b.querySelector('.label-name')?.textContent.trim())
+      const active=buttons.filter(b=>b.classList.contains('active'))
+      if(colors.length>50||active.length!==1||visible.length!==colors.length||
+         colors.some(c=>!visible.includes(c))||new Set(visible).size!==colors.length||
+         new Set(sizes).size!==sizes.length||[...colors,...sizes].some(n=>typeof n!=='string'||!n||/[<>\t\r\n]|&gt;/.test(n)))return
+      const current=active[0].querySelector('.label-name').textContent.trim()
+      const items=[]
+      for(const [key,r] of Object.entries(model.skuInfoMap)){
+        const parts=key.split('&gt;'),[color,label]=parts
+        if(parts.length!==2||!colors.includes(color)||!sizes.includes(label)||r.specAttrs!==key||
+           !/^[1-9]\d{0,19}$/.test(String(r.skuId))||(typeof r.skuId==='number'&&!Number.isSafeInteger(r.skuId))||
+           !/^\d{1,12}$/.test(String(r.canBookCount))||!/^\d{1,10}(?:\.\d{1,2})?$/.test(String(r.price)))return
+        items.push({color,label,skuId:String(r.skuId),gridPrice:String(r.price),canBookCount:String(r.canBookCount)})
+      }
+      const shown=items.filter(r=>r.color===current)
+      if(!items.length||items.length>500||new Set(items.map(r=>r.skuId)).size!==items.length||
+         shown.length!==labels.length||shown.some(r=>!labels.includes(r.label))||
+         sizes.some(s=>!items.some(r=>r.label===s))||colors.some(c=>!items.some(r=>r.color===c)))return
+      return items.sort((a,b)=>colors.indexOf(a.color)-colors.indexOf(b.color)||sizes.indexOf(a.label)-sizes.indexOf(b.label))
+    }
     const candidates=new Map()
     for(const script of doc.querySelectorAll('script:not([src])')){
       const text=script.textContent||''
@@ -99,6 +124,10 @@
             try{
               const model=JSON.parse(text.slice(start,pos+1))
               if(Array.isArray(model.skuProps)&&model.skuProps.length===1)map=model.skuInfoMap
+              if(Array.isArray(model.skuProps)&&model.skuProps.length===2){
+                const rows=paired(model)
+                if(rows)candidates.set(JSON.stringify(rows),rows)
+              }
             }catch{}
             break
           }

@@ -80,11 +80,11 @@ enum Stock {
                 progress("正在核对代发规格面板，不提交订单…")
                 let picker = try await Stock.call("prices",id,token,link)
                 if picker == "panel" {
-                    for _ in 0..<4 {
-                        try await Task.sleep(nanoseconds: 650_000_000)
-                        prices = await Task.detached { StockSupply.read(id) }.value
-                        if prices != nil { break }
+                    let axes = try await Stock.call("priceColors",id,token,link)
+                    guard let colors = try? JSONDecoder().decode([String].self, from: Data(axes.utf8)) else {
+                        throw DistributionError.message("无法核对代发面板的商品和颜色")
                     }
+                    prices = await Task.detached { StockSupply.read(id, colors: colors) }.value
                     guard try await Stock.call("priceCheck",id,token,link) == "panel" else {
                         throw DistributionError.message("代发面板或来源已变化，已停止")
                     }

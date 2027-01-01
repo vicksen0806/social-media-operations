@@ -119,3 +119,15 @@ test('legacy conversion refuses unrelated URLs, empty images and placeholders',(
    assert.match(finish(tick),/未加载完整/)
  }
 })
+test('color and size models use only actual pairs and fail closed on broken keys',()=>{
+ const capture=vm.runInNewContext('('+src.slice(src.indexOf('function captureOfferRows'),src.indexOf('  const root=document.documentElement'))+')')
+ const skuProps=[{prop:'颜色',value:[{name:'蓝'},{name:'黄'}]},{prop:'规格',value:[{name:'S'},{name:'M'}]}]
+ const rows=['蓝&gt;S','蓝&gt;M','黄&gt;S'].map((specAttrs,i)=>({specAttrs,skuId:String(i+1),price:'3.00',canBookCount:i}))
+ const buttons=['蓝','黄'].map((textContent,i)=>({querySelector:()=>({textContent}),classList:{contains:()=>i===0}}))
+ const read=(r)=>capture({querySelectorAll:q=>q.startsWith('script')?[{textContent:JSON.stringify({offerId:87,skuModel:{skuProps,skuInfoMap:Object.fromEntries(r.map(x=>[x.specAttrs,x]))}})}]:
+   q.includes('button')?buttons:[{textContent:'S'},{textContent:'M'}]},'87')
+ assert.equal(JSON.stringify(read(rows).rows.map(r=>[r.color,r.label,r.canBookCount])),JSON.stringify([['蓝','S','0'],['蓝','M','1'],['黄','S','2']]))
+ for(const bad of [{skuId:'2'},{specAttrs:'绿&gt;M'},{canBookCount:null},{price:''}])
+   assert.equal(read([rows[0],rows[1],{...rows[2],...bad}]),null)
+ assert.equal(read(rows.slice(1)),null)
+})

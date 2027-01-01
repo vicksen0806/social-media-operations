@@ -2,7 +2,7 @@ import csv, io, plistlib
 from contextlib import redirect_stdout
 import tempfile, unittest, json, zlib, struct
 from pathlib import Path
-from collect1688 import collect,extract,offer,image_url,run
+from collect1688 import collect,extract,offer,image_url,run,merge_offer
 
 URL='https://detail.1688.com/offer/123456789.html?spm=test'
 PAGE="""<title>测试商品</title><script>window.data={"offerId":"123456789","skuProps":[{"prop":"颜色","value":[{"name":"蓝","imageUrl":"//cbu01.alicdn.com/a.png"},{"name":"黑","imageUrl":"//cbu01.alicdn.com/b.png"}]}],"recommend":{"imageList":["//cbu01.alicdn.com/other.png"]}};</script>
@@ -224,12 +224,9 @@ class Intake(unittest.TestCase):
         raw='<script type="application/ld+json">{"@type":"ProductGroup","hasVariant":[{"@type":"Product","color":"蓝","image":"https://cbu01.alicdn.com/a.jpg","material":"棉"}]}</script>'
         self.assertEqual(extract(raw.encode(),'1')['colors']['蓝'],['https://cbu01.alicdn.com/a.jpg'])
 
-if __name__=='__main__': unittest.main()
-
 
 class SupplyMatch(unittest.TestCase):
     def test_read_only_price_join(self):
-        from collect1688 import merge_offer
         from copy import deepcopy
         labels=['规格 A','规格 B']
         data=dict(offer='123',consignSummary=['1件包邮 ¥ 5.80 ≥2件 ¥ 2.80'],
@@ -250,3 +247,85 @@ class SupplyMatch(unittest.TestCase):
             self.assertTrue(merge_offer(attempt,model,dict(supply,**change)))
             self.assertTrue(all('supplyPrice' not in r for r in attempt['skuRows']))
         self.assertTrue(merge_offer(deepcopy(data),dict(model,rows=[dict(r,skuId='1') for r in model['rows']]),supply))
+
+
+class DualSpecs(unittest.TestCase):
+    def setUp(self):
+        self.page=Intake().spec_page().replace('<img src="a.png_sum.jpg">','')
+        self.page=self.page.replace('<div class="feature-item">','''<div class="feature-item">
+            <div class="feature-item-label"><h3>颜色</h3></div>
+            <button class="sku-filter-button"><img src="b.png_sum.jpg"><span class="label-name">黑</span></button>
+            <button class="sku-filter-button v-flex active"><img src="a.png_sum.jpg"><span class="label-name">蓝</span></button>
+            </div><div class="feature-item">''')
+        self.page=self.page.replace('<th>规格</th>', '<th>颜色</th><th>规格</th>').replace(
+            '<td>M</td>', '<td>蓝</td><td>M</td>').replace('<td>S</td>',
+            '<td>黑</td><td>S</td><td>950</td></tr><tr><td>蓝</td><td>S</td>')
+        self.model=dict(offerId=offer(URL),rows=[
+            dict(color=color,label=label,canBookCount=stock,gridPrice=grid,skuId=str(9007199254740993+i))
+            for i,(color,label,stock,grid) in enumerate([
+                ('蓝','S','0','10.80'),('蓝','M','1','10.80'),('黑','S','9','12.3'),('黑','L','2','13')])])
+        self.supply=dict(offerId=offer(URL),mode='dxOrder',shipping='1个包邮',capturedAt='2026-12-29T17:00:00Z',
+            rows=[dict(color=r['color'],label=r['label'],stock=r['canBookCount'],unit='个',price=p)
+                  for r,p in zip(reversed(self.model['rows']),['14','13','7','5.8'])])
+
+    def meta(self,model):
+        return f"""<meta name="studio-offer-rows" content='{json.dumps(model)}'>"""
+
+    def test_sparse_archive(self):
+        with tempfile.TemporaryDirectory() as root:
+            path=Path(root)/'dual.webarchive'
+            raw=(self.meta(self.model)+self.page).encode()
+            path.write_bytes(plistlib.dumps(dict(WebMainResource=dict(WebResourceURL=URL,WebResourceData=raw),
+                WebSubresources=[dict(WebResourceURL='https://cbu01.alicdn.com/'+name+'.png',WebResourceData=png(i))
+                                 for i,name in enumerate(('a','b'),1)],StudioSupply=json.dumps(self.supply).encode())))
+            out=collect(URL,root,path)
+            data=json.loads((out/'manifest.json').read_text())
+            self.assertIsNone(data['supplyWarning'])
+            self.assertEqual([{k:r[k] for k in self.model['rows'][0]} for r in data['skuRows']],self.model['rows'])
+            with (out/'sku.tsv').open(encoding='utf-8-sig') as f:
+                rows=list(csv.DictReader(f,delimiter='\t'))
+            self.assertEqual([(r['颜色'],r['规格']) for r in rows],[('蓝','S'),('蓝','M'),('黑','S'),('黑','L')])
+            self.assertEqual([r['包装重量(g)'] for r in rows],['800','900','950','待核'])
+            self.assertEqual([r['页面标价'] for r in rows],['10.8','10.8','12.3','13'])
+            self.assertEqual([r['可供库存'] for r in rows],['0','1','9','2'])
+            self.assertEqual([r['单件代发价'] for r in rows],['5.8','7','13','14'])
+            self.assertEqual([r['SKU ID'] for r in rows],[r['skuId'] for r in self.model['rows']])
+            self.assertEqual([(out/r['规格原图']).read_bytes() for r in rows],[png(1)]*2+[png(2)]*2)
+
+    def test_missing_model_keeps_images_but_warns(self):
+        data=extract(self.page.encode(),offer(URL))
+        self.assertNotIn('skuRows',data)
+        self.assertIn('模型',data['supplyWarning'])
+        self.assertEqual(list(data['colors']),['黑','蓝'])
+
+    def test_incomplete_or_inconsistent_model(self):
+        rows=self.model['rows']
+        for changed in (rows[:2],rows[1:],rows+[rows[0]],rows[:3]+[dict(rows[3],color='红')],
+                        rows[:3]+[dict(rows[3],canBookCount=2)],rows[:3]+[dict(rows[3],gridPrice=None)],
+                        [dict(rows[0],label=[])]+rows[1:]):
+            with self.subTest(changed=changed):
+                data=extract((self.meta(dict(self.model,rows=changed))+self.page).encode(),offer(URL))
+                self.assertNotIn('skuRows',data)
+                self.assertTrue(data['supplyWarning'])
+
+    def test_incomplete_or_inconsistent_dom(self):
+        for old,new in [(' v-flex active',''),('sku-filter-button"','sku-filter-button active"'),
+                        ('库存0个','库存9个'),('库存1个','库存1件'),('¥10.8','¥11'),('>黑<','>蓝<'),
+                        ('>规格<','>未知<'),('>颜色<','>未知<'),('>M<','>S<')]:
+            with self.subTest(old=old,new=new):
+                data=extract((self.meta(self.model)+self.page.replace(old,new,1)).encode(),offer(URL))
+                self.assertNotIn('skuRows',data)
+                self.assertTrue(data['supplyWarning'])
+
+    def test_panel_rejects_partial_cross_color_or_stale_rows(self):
+        rows=self.supply['rows']
+        for changed in (rows[:-1],rows[:-1]+[rows[1]],rows[:-1]+[dict(rows[-1],color=None)],
+                        rows[:-1]+[dict(rows[-1],unit='件')],rows[:-1]+[dict(rows[-1],stock='1')],
+                        [rows[0],dict(rows[1],color='蓝'),rows[2],dict(rows[3],color='黑')]):
+            with self.subTest(changed=changed):
+                data=extract((self.meta(self.model)+self.page).encode(),offer(URL))
+                self.assertTrue(merge_offer(data,self.model,dict(self.supply,rows=changed)))
+                self.assertTrue(all('supplyPrice' not in r and 'skuId' in r for r in data['skuRows']))
+
+
+if __name__=='__main__': unittest.main()

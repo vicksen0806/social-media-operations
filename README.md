@@ -83,15 +83,19 @@ rmdir "$out"
 
 运行 `python3 Tests/cli.py ./media` 验证离线契约。
 
-### 离线提取单一规格表
+### 离线提取规格表
 
-0.1.32（构建 33，CLI 10）新增单件代发核价。每次采集运行 `./media launch stock "$URL" --supply-prices`，预检后加 `--execute`。仅用于保存，禁止与提交选项同用。每次新建 Downloads 网页文件，仅采信本次命令的回执。商品页面的单组规格按名称读取 SKU 编号，并保存到文档 meta。仅在已有辅助功能权限、未选任何数量、单件包邮且代发选择入口唯一时打开官方面板。只核对当前账号、商品、dxOrder 模式下的可见报价，不操作面板内按钮。WebArchive 中的 StudioSupply 保存报价时间及规格数据，不保留整个面板或账号信息。
+0.1.32（构建 33，CLI 10）新增单件代发核价。每次采集运行 `./media launch stock "$URL" --supply-prices`，预检后加 `--execute`。仅用于保存，禁止与提交选项同用。每次新建 Downloads 网页文件，仅采信本次命令的回执。商品页面的单组规格按名称读取 SKU 编号，并保存到文档 meta。仅在已有辅助功能权限、未选任何数量、单件包邮且代发选择入口唯一时打开官方面板。只核对当前账号、商品、dxOrder 模式下的可见报价。单组规格不操作面板内按钮。WebArchive 中的 StudioSupply 保存报价时间及规格数据，不保留整个面板或账号信息。
+
+0.1.36（构建 37）支持先颜色、后规格的双组商品。按当前商品模型中实际存在的颜色、规格组合提取完整编号，核对默认色可见行。以页面颜色列表逐项匹配代发面板「颜色」与「规格」之间的同名 AX 按钮。仅在数量控件逐行可读且全为零时切换颜色。逐色核对当前色和报价，禁止操作数量、采购、加购或订单按钮。采集期间保持 Safari 原窗口和标签，不操作面板。面板保留在最后读取的颜色。
+
+离线用颜色和规格共同匹配库存、价格与包装重量，以颜色匹配图片。不会把每种颜色展开成全部尺寸。模型缺失、按钮不一一对应、库存不同步或面板缺行时不给出完整供价。已有归档没有双组模型或对应面板时需在正式版重新保存。可运行 `node --test Tests/stock*.cjs` 和 `python3 -B -m unittest discover -s Automation` 验证。
 
 离线按完整名称、编号和单位一一核对，最低价须与单件起价一致。用 skuWithIds、skuWithSupplyPrices 和 supplyWarning 检查缺项，不能仅根据 ok 判断。单件包邮按面板计另付运费 0，具体目的地、偏远地区例外及实供仍须核实。
 
 用 `./media launch stock "$URL"` 预检，确认 action 为 archive、profile 为 second、商品编号一致且 submitted 为 false 后，加上 `--execute` 仅保存。已有网页归档可直接用 `./media launch collect "$URL" --webarchive "$FILE"` 离线重读。archive 已返回而 materialError 非空时保留原文件。修复解析后只重读，避免重复访问。
 
-单一「规格」组会额外生成 sku.tsv。用回执中的 skuCount、skuWithPrices、skuWithStock、skuWithWeight、skuWithImages 核对覆盖率。manifest.json 的 skuRows 按原名对应包装重量及原图，多个规格可以共用一图。缺图和缩略图沿用原有检查。offerSummary 和 consignSummary 保留页面摘要。页面标价、页面库存和链接级代发起价不能直接填入单件代发报价及可供库存。supplyReviewRequired 为真时须按规格另核。
+单一「规格」组和支持的「颜色＋规格」双组会额外生成 sku.tsv。用回执中的 skuCount、skuWithPrices、skuWithStock、skuWithWeight、skuWithImages 核对覆盖率。manifest.json 的 skuRows 按原名对应包装重量及原图，多个规格可以共用一图。缺图和缩略图沿用原有检查。offerSummary 和 consignSummary 保留页面摘要。页面标价、页面库存和链接级代发起价不能直接填入单件代发报价及可供库存。supplyReviewRequired 为真时须按规格另核。
 
 ### 离线核对单件代发报价
 

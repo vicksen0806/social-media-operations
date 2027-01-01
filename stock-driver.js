@@ -54,7 +54,7 @@ function run(argv) {
   if (prepare) return poll('ready',110,'等待商品页就绪超时，请核对 Second Account、登录状态与分销代发入口')
   if (phase === 'scroll') return poll('scroll',320,'滚动加载超时，未保存归档')
   if (phase === 'snapshot') return invoke('snapshot')
-  if (phase === 'priceCheck') return invoke('priceCheck')
+  if (phase === 'priceCheck' || phase === 'priceColors') return invoke(phase)
   if (phase === 'prices') {
     const opened = invoke('prices')
     return opened === 'viewing' ? poll('priceCheck',30,'unavailable') : opened
