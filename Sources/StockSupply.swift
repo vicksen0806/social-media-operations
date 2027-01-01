@@ -1,8 +1,21 @@
 import Cocoa
 import ApplicationServices
 
-/// Only AXPress an exact, empty-quantity color filter. Never select units or transact.
+/// Only AXPress an exact, empty-quantity option filter. Never select units or transact.
 enum StockSupply {
+    struct Layout: Decodable, Sendable {
+        let head: String
+        let filters, labels: [String]
+        var valid: Bool {
+            switch head {
+            case "规格": return filters.isEmpty && labels.isEmpty
+            case "颜色": return filters.isEmpty && (2...500).contains(labels.count) &&
+                Set(labels).count == labels.count && labels.allSatisfy { !$0.isEmpty && $0.count <= 200 }
+            case "颜色|规格", "规格|颜色": return !filters.isEmpty && labels.isEmpty && validFilters(filters, filters)
+            default: return false
+            }
+        }
+    }
     struct Row: Codable {
         let label, price, stock, unit: String
         var color: String?
@@ -10,11 +23,12 @@ enum StockSupply {
     struct Quote: Codable {
         let offerId, mode, shipping, capturedAt: String
         let rows: [Row]
+        var singleAxis: String?
     }
 
-    static func parse(_ lines: [String], id: String) -> Quote? {
+    static func parse(_ lines: [String], id: String, heading: String = "规格") -> Quote? {
         guard let title = lines.firstIndex(of: "选择商品规格"),
-              let start = lines.firstIndex(of: "规格"), start > title, start - title <= 24,
+              let start = lines.firstIndex(of: heading), start > title, start - title <= 24,
               let shipping = lines[title..<start].first(where: { ["1个包邮", "1件包邮"].contains($0) }) else { return nil }
         var rows = [Row]()
         var names = Set<String>()
@@ -33,6 +47,32 @@ enum StockSupply {
                      capturedAt:Date().ISO8601Format(), rows:rows)
     }
 
+    // A single color group is a read-only price grid, never a list of clickable filters.
+    static func singleColor(_ lines: [String], id: String, layout: Layout) -> Quote? {
+        guard layout.valid, layout.head == "颜色", lines.filter({ $0 == "选择商品规格" }).count == 1,
+              lines.filter({ $0 == "颜色" || $0 == "规格" }).count == 1,
+              let quote = parse(lines, id:id, heading:"颜色"),
+              quote.rows.count == layout.labels.count, Set(quote.rows.map { $0.label }) == Set(layout.labels)
+        else { return nil }
+        return Quote(offerId:id,mode:quote.mode,shipping:quote.shipping,
+                     capturedAt:quote.capturedAt,rows:quote.rows,singleAxis:"颜色")
+    }
+
+    static func paired(_ lines: [String], id: String, layout: Layout) -> Quote? {
+        let heads = layout.head.components(separatedBy:"|")
+        guard layout.valid, heads.count == 2, lines.count > 2, lines[1] == "选择商品规格",
+              layout.filters.contains(lines[0]),
+              lines.filter({ $0 == heads[0] }).count == 1,
+              lines.filter({ $0 == heads[1] }).count == 1,
+              let index = lines.firstIndex(of:heads[0]), index+1 < lines.count, lines[index+1] == heads[1],
+              let quote = parse(lines,id:id,heading:heads[1]) else { return nil }
+        let tagged = quote.rows.map { row in
+            Row(label:heads[0] == "颜色" ? row.label : lines[0],price:row.price,stock:row.stock,
+                unit:row.unit,color:heads[0] == "颜色" ? lines[0] : row.label)
+        }
+        return Quote(offerId:id,mode:quote.mode,shipping:quote.shipping,capturedAt:quote.capturedAt,rows:tagged)
+    }
+
     struct Page {
         let quote: Quote
         let current: String?
@@ -45,21 +85,23 @@ enum StockSupply {
             $0.range(of:"下单|购买|采购|确定|确认|提交|购物车|支付|铺货|结算|加购|登录|验证|立即|领取|授权",options:.regularExpression) == nil }
     }
 
-    static func read(_ id: String, colors: [String]) -> Data? {
-        guard validFilters(colors,colors) else { return nil }
+    static func read(_ id: String, layout: Layout) -> Data? {
+        guard layout.valid else { return nil }
+        let filters = layout.filters
         let deadline = Date().addingTimeInterval(65)
         func loaded(_ name: String?) -> Page? {
             for _ in 0..<4 {
                 if Date() > deadline { return nil }
                 Thread.sleep(forTimeInterval:0.50)
-                if let page = inspect(id, colors:colors), name == nil || page.current == name { return page }
+                if let page = inspect(id, layout:layout), name == nil || page.current == name { return page }
             }
             return nil
         }
         guard var page = loaded(nil) else { return nil }
         let first = page.quote
+        if filters.isEmpty { return try? JSONEncoder().encode(first) }
         var rows = first.rows
-        for name in colors.filter({ $0 != page.current }) {
+        for name in filters.filter({ $0 != page.current }) {
             guard Date() < deadline, let button = page.filters[name],
                   AXUIElementPerformAction(button, kAXPressAction as CFString) == .success,
                   let next = loaded(name), next.quote.shipping == first.shipping else { return nil }
@@ -70,7 +112,9 @@ enum StockSupply {
                                                capturedAt:first.capturedAt,rows:rows))
     }
 
-    static func inspect(_ id: String, colors: [String]) -> Page? {
+    static func inspect(_ id: String, layout: Layout) -> Page? {
+        let filters = layout.filters
+        let filterHead = layout.head.components(separatedBy:"|").first
         func attribute(_ element: AXUIElement, _ name: String) -> AnyObject? {
             var raw: CFTypeRef?
             guard AXUIElementCopyAttributeValue(element, name as CFString, &raw) == .success else { return nil }
@@ -103,8 +147,8 @@ enum StockSupply {
                     inside = true
                 } else { return }
             }
-            if inside && !colors.isEmpty {
-                if role == "AXButton" && lines.last == "颜色" {
+            if inside && !filters.isEmpty {
+                if role == "AXButton" && lines.last == filterHead {
                     let name = attribute(node,"AXTitle") as? String ?? ""
                     guard depth > 0, attribute(node,"AXEnabled") as? Bool == true else { invalid = true; return }
                     buttons.append((name,node))
@@ -124,22 +168,21 @@ enum StockSupply {
             }
         }
         walk(window,0,false,false)
-        guard panels == 1, count <= 8000, let quote = parse(lines,id:id) else { return nil }
-        if colors.isEmpty {
-            guard !lines.contains("颜色") else { return nil }
-            return Page(quote:quote,current:nil,filters:[:])
-        }
-        guard !invalid, validFilters(buttons.map { $0.0 },colors),
-              quantities.count == quote.rows.count, quantities.allSatisfy({ $0 == "0" }),
-              lines.count > 2, lines[1] == "选择商品规格", colors.contains(lines[0]),
-              lines.filter({ $0 == "颜色" }).count == 1,
-              let heading = lines.firstIndex(of:"颜色"), heading+1 < lines.count, lines[heading+1] == "规格",
+        guard panels == 1, count <= 8000,
               !lines.contains(where: { $0.contains("安全验证") || $0.contains("请登录") }),
               attribute(AXUIElementCreateApplication(browser.processIdentifier),"AXFocusedWindow").map({ CFEqual($0,window) }) == true,
               attribute(window,"AXTitle") as? String == title else { return nil }
-        let tagged = quote.rows.map { row in var r=row; r.color=lines[0]; return r }
-        return Page(quote:Quote(offerId:id,mode:quote.mode,shipping:quote.shipping,
-                                capturedAt:quote.capturedAt,rows:tagged),
-                    current:lines[0],filters:Dictionary(uniqueKeysWithValues:buttons))
+        if layout.head == "颜色" {
+            guard let quote = singleColor(lines,id:id,layout:layout) else { return nil }
+            return Page(quote:quote,current:nil,filters:[:])
+        }
+        if filters.isEmpty {
+            guard !lines.contains("颜色"), let quote = parse(lines,id:id) else { return nil }
+            return Page(quote:quote,current:nil,filters:[:])
+        }
+        guard !invalid, validFilters(buttons.map { $0.0 },filters),
+              let quote = paired(lines,id:id,layout:layout),
+              quantities.count == quote.rows.count, quantities.allSatisfy({ $0 == "0" }) else { return nil }
+        return Page(quote:quote,current:lines[0],filters:Dictionary(uniqueKeysWithValues:buttons))
     }
 }

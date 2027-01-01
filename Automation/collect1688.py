@@ -35,11 +35,12 @@ def package_weights(soup):
         rows=table.select('tr')
         if not rows: continue
         keys=[c.get_text(strip=True) for c in rows[0].find_all(['th','td'])]
-        if keys.count('规格')!=1 or keys.count('重量(g)')!=1 or keys.count('颜色')>1: continue
+        color_only=keys.count('颜色')==1 and '规格' not in keys
+        if (not color_only and keys.count('规格')!=1) or keys.count('重量(g)')!=1 or keys.count('颜色')>1: continue
         for row in rows[1:]:
             cells=[c.get_text(strip=True) for c in row.find_all(['th','td'])]
             if len(cells)!=len(keys): continue
-            label,weight=cells[keys.index('规格')],cells[keys.index('重量(g)')]
+            label,weight=None if color_only else cells[keys.index('规格')],cells[keys.index('重量(g)')]
             key=(cells[keys.index('颜色')] if '颜色' in keys else None,label)
             weights[key]=weight if key not in weights and re.fullmatch(r'\d+(?:\.\d+)?',weight) else None
     return weights
@@ -71,9 +72,10 @@ def keyed_rows(obj,oid):
         result[key]=item
     return result
 
-def dual_specs(model,oid,buttons,active,visible,weights):
-    # Only one color is rendered. Other colors can have fewer or different sizes.
+def dual_specs(model,oid,buttons,active,visible,weights,reverse=False):
+    # Only one filter is rendered. Compare in display order, emit original axis names.
     items=keyed_rows(model,oid)
+    if reverse: items={(label,color):item for (color,label),item in items.items()}
     if not items: raise ValueError('颜色和规格模型缺失或不完整，未核价')
     if (len(active)!=1 or not all(buttons) or len(set(buttons))!=len(buttons)
             or set(buttons)!={color for color,label in items}):
@@ -96,6 +98,7 @@ def dual_specs(model,oid,buttons,active,visible,weights):
                     or row['displayStock']!=stock):
                 raise ValueError('选中颜色的页面价格或库存与模型不符，未核价')
             price=row['displayPrice']
+        if reverse: color,label=label,color
         rows.append(dict(color=color,label=label,displayPrice=price,displayStock=stock,
                          gridPrice=info['gridPrice'],canBookCount=stock,unit=unit,
                          weightGrams=weights.get((color,label))))
@@ -105,6 +108,7 @@ def merge_offer(data, model, supply):
     """Require an exact, one-to-one match across the DOM, offer model and visible chooser."""
     rows=data['skuRows']
     keys={sku_key(r) for r in rows}
+    color_only=data.get('singleAxis')=='颜色'
     ids=keyed_rows(model,data['offer'])
     if not ids or len(keys)!=len(rows) or ids.keys()!=keys: return '规格模型缺失或不完整'
     numbers=[r.get('skuId') for r in ids.values()]
@@ -115,12 +119,14 @@ def merge_offer(data, model, supply):
         if (not re.fullmatch(r'\d{1,10}(?:\.\d{1,2})?',str(info.get('gridPrice')))
                 or not r['displayPrice'] or Decimal(info['gridPrice'])!=Decimal(r['displayPrice'])):
             return '规格模型和页面价格不一致'
-        if 'color' in r and info.get('canBookCount')!=r['displayStock']:
+        if ('color' in r or color_only) and (not r['displayStock'] or info.get('canBookCount')!=r['displayStock']):
             return '规格模型和页面库存不一致'
     for r in rows: r['skuId']=ids[sku_key(r)]['skuId']
     offers=keyed_rows(supply,data['offer'])
     if offers.keys()!=keys or supply.get('mode')!='dxOrder' or supply.get('shipping') not in ('1件包邮','1个包邮'):
         return '未读取到完整单件包邮面板'
+    if supply.get('singleAxis')!=data.get('singleAxis'):
+        return '单组规格与代发面板维度不一致'
     try: stamp=datetime.strptime(supply['capturedAt'],'%Y-%m-%dT%H:%M:%SZ')
     except (KeyError,ValueError,TypeError): return '核价时间不明'
     stamp=stamp.replace(tzinfo=timezone.utc).astimezone(timezone(timedelta(hours=8)))
@@ -131,7 +137,7 @@ def merge_offer(data, model, supply):
                 or Decimal(price)<=0 or not isinstance(stock,str) or not re.fullmatch(r'\d{1,12}',stock)
                 or quote.get('unit')!=r['unit'] or not r['unit']):
             return '报价或库存单位不匹配'
-        if 'color' in r and stock!=r['displayStock']:
+        if ('color' in r or color_only) and stock!=r['displayStock']:
             return '代发面板与颜色规格库存不一致'
     floors=re.findall(r'1[件个]包邮\s*[¥￥]\s*(\d+(?:\.\d+)?)',' '.join(data.get('consignSummary',[])))
     if len(floors)!=1 or min(Decimal(o['price']) for o in offers.values())!=Decimal(floors[0]):
@@ -152,10 +158,13 @@ def write_specs(out,data):
         writer.writerow(['商品ID','颜色','规格','单件代发价','另付运费','运费地区','可供库存','核价日期',
                          '页面标价','页面库存','单位','包装重量(g)','规格原图','SKU ID','代发面板运费'])
         for row in data['skuRows']:
-            files=list(dict.fromkeys(data['files'][u] for u in data['colors'][row.get('color',row['label'])]
+            image_key=row['label'] if data.get('filterAxis')=='规格' else row.get('color',row['label'])
+            files=list(dict.fromkeys(data['files'][u] for u in data['colors'][image_key]
                        if u in data['files'] and 'thumbnail' not in data['images'][u]))
             row['images']=files
-            writer.writerow([data['offer'],safe(row.get('color','无独立颜色维度')),safe(row['label']),safe(row.get('supplyPrice')),
+            color,label=row.get('color','无独立颜色维度'),row['label']
+            if data.get('singleAxis')=='颜色': color,label=label,'无独立规格维度'
+            writer.writerow([data['offer'],safe(color),safe(label),safe(row.get('supplyPrice')),
                              '0' if row.get('supplyPrice') else '待核','待核',safe(row.get('supplyStock')),safe(row.get('quoteDate')),
                              safe(row['displayPrice']),safe(row['displayStock']),safe(row['unit']),
                              safe(row['weightGrams']),','.join(files) or '待核',safe(row.get('skuId')),
@@ -249,12 +258,14 @@ def extract(raw,oid):
         heading=group.select_one('.feature-item-label')
         headings.append(heading.get_text(strip=True).rstrip('：:') if heading else '')
     dual=len(groups)>1 and '规格' in headings
+    reverse=headings==['规格','颜色']
+    single_color=headings==['颜色'] and not groups[0].select('button.sku-filter-button')
     sku_rows=[]; buttons=[]; active=[]; visible=[]
     weights=package_weights(soup)
     for group,key in zip(groups,headings):
         single_spec=len(groups)==1 and key=='规格' and not colors
-        size_group=dual and key=='规格'
-        if not single_spec and not size_group and not re.search('颜色|花色|配色|color',key,re.I): continue
+        size_group=dual and key==('颜色' if reverse else '规格')
+        if not reverse and not single_spec and not size_group and not re.search('颜色|花色|配色|color',key,re.I): continue
         labels=set()
         for row in group.select('.expand-view-item, button.sku-filter-button'):
             label=row.select_one('.label-name' if 'sku-filter-button' in row.get('class',[]) else '.item-label')
@@ -265,10 +276,10 @@ def extract(raw,oid):
             if dual and 'sku-filter-button' in row.get('class',[]):
                 buttons.append(color)
                 if 'active' in row.get('class',[]): active.append(color)
-            if single_spec:
+            if single_spec or single_color:
                 if not color or color in labels: raise ValueError('规格名称缺失或重复，无法逐行匹配')
                 labels.add(color)
-                sku_rows.append(visible_spec(row,color,weights.get((None,color))))
+                sku_rows.append(visible_spec(row,color,weights.get((color,None) if single_color else (None,color))))
             if not color: continue
             img=row.select_one('img')
             sources=[img.get(k) for k in ('data-origin','data-original','data-lazyload-src','data-src','src')] if img else []
@@ -299,12 +310,18 @@ def extract(raw,oid):
         try:
             if len(groups)!=2 or set(buttons)!=set(colors):
                 raise ValueError('颜色或规格组不完整，未核价')
-            sku_rows=dual_specs(model,oid,buttons,active,visible,weights)
+            sku_rows=dual_specs(model,oid,buttons,active,visible,weights,reverse)
+            if reverse: result['filterAxis']='规格'
         except ValueError as error:
             result['supplyWarning']=str(error)
     elif any(color is not None for color,label in keyed_rows(model,oid)):
         result['supplyWarning']='缺少颜色或规格组，未核价'
         sku_rows=[]
+    if single_color and sku_rows:
+        if set(colors)!={r['label'] for r in sku_rows}:
+            result['supplyWarning']='颜色选项与可见行不匹配，未核价'
+            sku_rows=[]
+        else: result['singleAxis']='颜色'
     if sku_rows:
         result['skuRows']=sku_rows
         result['_model']=model

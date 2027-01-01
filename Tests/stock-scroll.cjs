@@ -130,4 +130,9 @@ test('color and size models use only actual pairs and fail closed on broken keys
  for(const bad of [{skuId:'2'},{specAttrs:'绿&gt;M'},{canBookCount:null},{price:''}])
    assert.equal(read([rows[0],rows[1],{...rows[2],...bad}]),null)
  assert.equal(read(rows.slice(1)),null)
+ skuProps[0].prop='规格';skuProps[1].prop='颜色'
+ assert.equal(JSON.stringify(read(rows).rows.map(r=>[r.color,r.label,r.canBookCount])),JSON.stringify([['S','蓝','0'],['M','蓝','1'],['S','黄','2']]))
+ assert.equal(read(rows.slice(1)),null)
+ skuProps[1].prop='规格'
+ assert.equal(read(rows),null)
 })

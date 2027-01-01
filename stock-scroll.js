@@ -75,7 +75,9 @@
     if(!labels.length||labels.length>500||new Set(labels).size!==labels.length)return null
     function paired(model){
       const [first,second]=model.skuProps
-      if(first.prop!=='颜色'||second.prop!=='规格')return
+      const reversed=first.prop==='规格'&&second.prop==='颜色'
+      if(!reversed&&(first.prop!=='颜色'||second.prop!=='规格'))return
+      // In either order validate the filter first, then the visible grid. Emit original column names.
       const colors=first.value.map(x=>x.name),sizes=second.value.map(x=>x.name)
       const buttons=Array.from(doc.querySelectorAll('.module-od-sku-selection button.sku-filter-button'))
       const visible=buttons.map(b=>b.querySelector('.label-name')?.textContent.trim())
@@ -96,7 +98,8 @@
       if(!items.length||items.length>500||new Set(items.map(r=>r.skuId)).size!==items.length||
          shown.length!==labels.length||shown.some(r=>!labels.includes(r.label))||
          sizes.some(s=>!items.some(r=>r.label===s))||colors.some(c=>!items.some(r=>r.color===c)))return
-      return items.sort((a,b)=>colors.indexOf(a.color)-colors.indexOf(b.color)||sizes.indexOf(a.label)-sizes.indexOf(b.label))
+      items.sort((a,b)=>colors.indexOf(a.color)-colors.indexOf(b.color)||sizes.indexOf(a.label)-sizes.indexOf(b.label))
+      return reversed ? items.map(r=>({...r,color:r.label,label:r.color})) : items
     }
     const candidates=new Map()
     for(const script of doc.querySelectorAll('script:not([src])')){

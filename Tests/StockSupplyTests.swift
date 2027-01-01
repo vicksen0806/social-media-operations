@@ -16,6 +16,22 @@ import Foundation
         precondition(StockSupply.parse(lines + lines.suffix(3),id:"123") == nil)
         precondition(StockSupply.parse(Array(lines.dropLast()),id:"123") == nil)
         precondition(StockSupply.parse(lines.filter { $0 != "1个包邮" },id:"123") == nil)
+        let layout = StockSupply.Layout(head:"颜色", filters:[], labels:["示例甲【2个/组】", "示例乙"])
+        let grid = ["选择商品规格", "1件包邮", "颜色", "示例乙", "¥8.50", "库存2个", "示例甲【2个/组】", "¥7", "库存10个"]
+        precondition(StockSupply.singleColor(grid,id:"123",layout:layout)?.singleAxis == "颜色")
+        for bad in [Array(grid.dropLast(3)), grid + ["规格"], grid + Array(grid.suffix(3)),
+                    grid.map { $0 == "示例乙" ? "示例丙" : $0 }, grid.filter { $0 != "1件包邮" }] {
+            precondition(StockSupply.singleColor(bad,id:"123",layout:layout) == nil)
+        }
+        precondition(!StockSupply.Layout(head:"颜色",filters:["示例乙"],labels:layout.labels).valid)
+        let forward = StockSupply.Layout(head:"颜色|规格",filters:colors,labels:[])
+        let reverse = StockSupply.Layout(head:"规格|颜色",filters:colors,labels:[])
+        let swapped = ["灰", "选择商品规格", "1个包邮", "规格", "颜色", "M", "¥8", "库存20个"]
+        precondition(StockSupply.paired(lines,id:"123",layout:forward)?.rows.first?.color == "灰")
+        precondition(StockSupply.paired(swapped,id:"123",layout:reverse)?.rows.first?.color == "M")
+        precondition(StockSupply.paired(swapped,id:"123",layout:reverse)?.rows.first?.label == "灰")
+        precondition(StockSupply.paired(lines,id:"123",layout:reverse) == nil)
+        precondition(StockSupply.paired(swapped,id:"123",layout:forward) == nil)
         print("Supply panel checks passed")
     }
 }

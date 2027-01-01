@@ -98,11 +98,11 @@ test('Safari tab URL may lead the actual document, but only blank is transient',
   assert.equal(run('ready','123'),'ready');
   assert.equal(button.clicks,0);
 });
-test('empty single-axis chooser opens once and cannot transition to a submission',()=>{
+for(const axis of ['规格','颜色'])test('empty '+axis+' chooser opens once and cannot transition to a submission',()=>{
  const inputs=[{value:''},{value:'0'}],chooser={...element('代发下单'),closest:()=>null}
  const fields={
-   '.module-od-sku-selection .feature-item':[element('',{'.feature-item-label':[element('规格')]})],
-   '.module-od-sku-selection .expand-view-item':inputs.map(i=>element('',{'input.ant-input-number-input':[i]})),
+   '.module-od-sku-selection .feature-item':[element('',{'.feature-item-label':[element(axis)]})],
+   '.module-od-sku-selection .expand-view-item':inputs.map((i,k)=>element('',{'input.ant-input-number-input':[i],'.item-label':[element('原始'+k)]})),
    '.module-od-sku-selection input.ant-input-number-input':inputs,
    '.od-consign-price-info li':[element('1件包邮¥4')],
    '#consign .od-consign-action button[data-click="DX_ORDER"][type="button"]':[chooser]
@@ -122,15 +122,17 @@ test('empty single-axis chooser opens once and cannot transition to a submission
  assert.equal(fn('priceCheck','123'),'changed')
  frame.src=frame.src.replace('111','123')
  assert.equal(fn('priceCheck','123'),'panel')
+ assert.deepEqual(JSON.parse(fn('priceColors','123')),{head:axis,filters:[],labels:axis==='颜色'?['原始0','原始1']:[]})
 })
-test('empty color and size chooser opens once and cannot transition to a submission',()=>{
- const inputs=[{value:''},{value:'0'}],chooser={...element('代发下单'),closest:()=>null}
+for (const [filter,grid,n] of [['颜色','规格',2],['颜色','规格',1],['规格','颜色',1],['规格','颜色',2]])
+test('empty '+filter+'|'+grid+' chooser with '+n+' rows opens once and cannot transition to a submission',()=>{
+ const inputs=[{value:''},{value:'0'}].slice(0,n),chooser={...element('代发下单'),closest:()=>null}
  const fields={
    '.module-od-sku-selection .feature-item':[
-     element('',{'.feature-item-label':[element('颜色')],
+     element('',{'.feature-item-label':[element(filter)],
        'button.sku-filter-button':['蓝','绿'].map(c=>element('',{'.label-name':[element(c)]})),
        'button.sku-filter-button.active':[element('蓝')]}),
-     element('',{'.feature-item-label':[element('规格')]})],
+     element('',{'.feature-item-label':[element(grid)]})],
    '.module-od-sku-selection .expand-view-item':inputs.map(i=>element('',{'input.ant-input-number-input':[i]})),
    '.module-od-sku-selection input.ant-input-number-input':inputs,
    '.od-consign-price-info li':[element('1件包邮¥4')],
@@ -151,4 +153,5 @@ test('empty color and size chooser opens once and cannot transition to a submiss
  assert.equal(fn('priceCheck','123'),'changed')
  frame.src=frame.src.replace('111','123')
  assert.equal(fn('priceCheck','123'),'panel')
+ assert.deepEqual(JSON.parse(fn('priceColors','123')),{head:filter+'|'+grid,filters:['蓝','绿'],labels:[]})
 })

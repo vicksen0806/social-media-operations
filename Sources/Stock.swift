@@ -81,10 +81,10 @@ enum Stock {
                 let picker = try await Stock.call("prices",id,token,link)
                 if picker == "panel" {
                     let axes = try await Stock.call("priceColors",id,token,link)
-                    guard let colors = try? JSONDecoder().decode([String].self, from: Data(axes.utf8)) else {
+                    guard let layout = try? JSONDecoder().decode(StockSupply.Layout.self, from: Data(axes.utf8)) else {
                         throw DistributionError.message("无法核对代发面板的商品和颜色")
                     }
-                    prices = await Task.detached { StockSupply.read(id, colors: colors) }.value
+                    prices = await Task.detached { StockSupply.read(id, layout: layout) }.value
                     guard try await Stock.call("priceCheck",id,token,link) == "panel" else {
                         throw DistributionError.message("代发面板或来源已变化，已停止")
                     }

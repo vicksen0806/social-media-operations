@@ -44,7 +44,7 @@
     return u.origin === 'https://air.1688.com' && u.pathname === '/app/upkg-solution/od-panel/sku-panel.html'
       && u.searchParams.getAll('offerId').length === 1 && u.searchParams.get('offerId') === id
       && u.searchParams.getAll('actionType').length === 1 && u.searchParams.get('actionType') === 'dxOrder'
-      ? (action === 'priceColors' ? JSON.stringify(state.colors || []) : 'panel') : 'changed';
+      ? (action === 'priceColors' ? JSON.stringify(state.axes) : 'panel') : 'changed';
   }
   if (state.priceOpened) return '已查看代发规格，禁止继续操作';
   if (action === 'prices') {
@@ -53,16 +53,25 @@
     const rows = all(document,'.module-od-sku-selection .expand-view-item');
     const buttons = all(document,'#consign .od-consign-action button[data-click="DX_ORDER"][type="button"]').filter(shown);
     const axes = groups.map(g => label(g.querySelector('.feature-item-label'))).join('|');
-    if (axes === '颜色|规格') {
+    state.axes = { head:axes, filters:[], labels:[] };
+    if (axes === '颜色') {
+      const names = rows.map(r => label(r.querySelector('.item-label')));
+      if (names.some(n => !n || n.length > 200) || new Set(names).size !== names.length ||
+          all(groups[0], 'button.sku-filter-button').length ||
+          all(document,'.module-od-sku-selection input').some(el => !['', '0'].includes(el.value))) return 'unsupported';
+      state.axes.labels = names;
+    }
+    const paired = axes === '颜色|规格' || axes === '规格|颜色';
+    if (paired) {
       const colors = all(groups[0], 'button.sku-filter-button');
       const names = colors.map(b => label(b.querySelector('.label-name')));
       if (!colors.length || colors.length > 50 || names.some(n => !n) || new Set(names).size !== colors.length ||
           all(groups[0], 'button.sku-filter-button.active').length !== 1 ||
           all(document, '.module-od-sku-selection input').some(el => !['', '0'].includes(el.value))) return 'unsupported';
-      state.colors = names;
-    } else state.colors = [];
-    if (state.opened || drawers.length || !['规格','颜色|规格'].includes(axes)
-        || rows.length < 2 || rows.length > 500 || buttons.length !== 1 || buttons[0].disabled
+      state.axes.filters = names;
+    }
+    if (state.opened || drawers.length || (!paired && !['规格','颜色'].includes(axes))
+        || rows.length < (state.axes.filters.length > 1 ? 1 : 2) || rows.length > 500 || buttons.length !== 1 || buttons[0].disabled
         || label(buttons[0]) !== '代发下单' || buttons[0].closest('form,a')
         || !all(document,'.od-consign-price-info li').some(el=>/^1[个件]包邮/.test(label(el)))
         || all(document,'.module-od-sku-selection input.ant-input-number-input').length !== rows.length

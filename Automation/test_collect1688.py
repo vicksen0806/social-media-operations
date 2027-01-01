@@ -51,6 +51,31 @@ class Intake(unittest.TestCase):
             self.assertEqual(manifest['specs'],['材质：棉'])
             self.assertTrue(all(r['页面标价']=='10.8' and r['单件代发价']==r['可供库存']=='待核' for r in rows))
 
+    def test_single_color_preserves_axis_and_rejects_stale_supply(self):
+        model=dict(offerId=offer(URL),rows=[
+            dict(label=label,canBookCount=str(i),gridPrice='10.80',skuId=str(100+i))
+            for i,label in enumerate(('S','M'))])
+        supply=dict(offerId=offer(URL),mode='dxOrder',singleAxis='颜色',shipping='1件包邮',
+            capturedAt='2026-12-29T17:00:00Z',rows=[
+                dict(label='M',stock='1',unit='个',price='7'),dict(label='S',stock='0',unit='个',price='5.8')])
+        page=(f"""<meta name="studio-offer-rows" content='{json.dumps(model)}'>"""+
+              self.spec_page().replace('>规格<','>颜色<')).encode()
+        with tempfile.TemporaryDirectory() as root:
+            source=Path(root)/'single.webarchive'
+            source.write_bytes(plistlib.dumps(dict(WebMainResource=dict(WebResourceURL=URL,WebResourceData=page),
+                WebSubresources=[dict(WebResourceURL='https://cbu01.alicdn.com/a.png',WebResourceData=png(1))],
+                StudioSupply=json.dumps(supply).encode())))
+            with (collect(URL,root,source)/'sku.tsv').open(encoding='utf-8-sig') as f:
+                rows=list(csv.DictReader(f,delimiter='\t'))
+            self.assertEqual([(r['颜色'],r['规格'],r['单件代发价'],r['包装重量(g)'],r['SKU ID']) for r in rows],
+                             [('S','无独立规格维度','5.8','800','100'),('M','无独立规格维度','7','900','101')])
+        for bad in (None,dict(supply,singleAxis='规格'),dict(supply,rows=supply['rows'][:1]),
+                    dict(supply,rows=[dict(r,stock='1') for r in supply['rows']])):
+            data=extract(page,offer(URL))
+            self.assertTrue(merge_offer(data,model,bad))
+            self.assertTrue(all('supplyPrice' not in r for r in data['skuRows']))
+        self.assertTrue(merge_offer(extract(page.replace('库存0个'.encode(),'库存3个'.encode()),offer(URL)),model,supply))
+
     def test_missing_image_not_filled_from_another_rows_alt(self):
         image='<img src="a.png_sum.jpg">'
         page=self.spec_page().replace(image,'',1).replace(image,'<img alt="S" data-color="S" src="m.png">')
@@ -291,6 +316,27 @@ class DualSpecs(unittest.TestCase):
             self.assertEqual([r['单件代发价'] for r in rows],['5.8','7','13','14'])
             self.assertEqual([r['SKU ID'] for r in rows],[r['skuId'] for r in self.model['rows']])
             self.assertEqual([(out/r['规格原图']).read_bytes() for r in rows],[png(1)]*2+[png(2)]*2)
+
+    def test_reverse_keeps_axis_images_weights_and_join_keys(self):
+        page=self.page.replace('>颜色<','>axis<').replace('>规格<','>颜色<').replace('>axis<','>规格<')
+        def flip(data):
+            return dict(data,rows=[dict(r,label=r['color'],color=r['label']) for r in data['rows']])
+        model,supply=flip(self.model),flip(self.supply)
+        with tempfile.TemporaryDirectory() as root:
+            path=Path(root)/'reverse.webarchive'
+            raw=(self.meta(model)+page).encode()
+            path.write_bytes(plistlib.dumps(dict(WebMainResource=dict(WebResourceURL=URL,WebResourceData=raw),
+                WebSubresources=[dict(WebResourceURL='https://cbu01.alicdn.com/'+name+'.png',WebResourceData=png(i))
+                                 for i,name in enumerate(('a','b'),1)],StudioSupply=json.dumps(supply).encode())))
+            out=collect(URL,root,path)
+            with (out/'sku.tsv').open(encoding='utf-8-sig') as f:
+                rows=list(csv.DictReader(f,delimiter='\t'))
+            self.assertEqual([(r['颜色'],r['规格']) for r in rows],[('S','蓝'),('M','蓝'),('S','黑'),('L','黑')])
+            self.assertEqual([r['包装重量(g)'] for r in rows],['800','900','950','待核'])
+            self.assertEqual([r['单件代发价'] for r in rows],['5.8','7','13','14'])
+            self.assertEqual([(out/r['规格原图']).read_bytes() for r in rows],[png(1)]*2+[png(2)]*2)
+        self.assertTrue(merge_offer(extract(raw,offer(URL)),model,self.supply))
+        self.assertNotIn('skuRows',extract((self.meta(self.model)+page).encode(),offer(URL)))
 
     def test_missing_model_keeps_images_but_warns(self):
         data=extract(self.page.encode(),offer(URL))
