@@ -123,7 +123,10 @@ def merge_offer(data, model, supply):
             return '规格模型和页面库存不一致'
     for r in rows: r['skuId']=ids[sku_key(r)]['skuId']
     offers=keyed_rows(supply,data['offer'])
-    if offers.keys()!=keys or supply.get('mode')!='dxOrder' or supply.get('shipping') not in ('1件包邮','1个包邮'):
+    if offers.keys()!=keys or supply.get('mode')!='dxOrder':
+        return '未读取到完整单件代发面板'
+    threshold=color_only and supply.get('shipping')=='≥1个'
+    if not threshold and supply.get('shipping') not in ('1件包邮','1个包邮'):
         return '未读取到完整单件包邮面板'
     if supply.get('singleAxis')!=data.get('singleAxis'):
         return '单组规格与代发面板维度不一致'
@@ -142,7 +145,18 @@ def merge_offer(data, model, supply):
     floors=re.findall(r'1[件个]包邮\s*[¥￥]\s*(\d+(?:\.\d+)?)',' '.join(data.get('consignSummary',[])))
     if len(floors)!=1 or min(Decimal(o['price']) for o in offers.values())!=Decimal(floors[0]):
         return '代发最低价与页面单件包邮起价不一致'
-    data['supplySource']={k:supply[k] for k in ('mode','shipping','capturedAt')}
+    source={k:supply[k] for k in ('mode','shipping','capturedAt')}
+    if threshold:
+        # The panel states a minimum, not shipping. Require a unique explicit single-item
+        # shipping tier, and prove that every chooser row matches it, not just the minimum.
+        tiers=[text for text in data.get('consignSummary',[]) if re.search('包邮|运费|≥',text)]
+        match=re.fullmatch(r'1件包邮\s*¥\s*([0-9]{1,10}\.[0-9]{2})\s*≥2件\s*¥\s*[0-9]{1,10}\.[0-9]{2}'
+                           r'\s*运费\s*¥\s*[0-9]{1,10}(?:\.[0-9]{1,2})?起',tiers[0]) if len(tiers)==1 else None
+        if (not match or not 2<=len(rows)<=500 or any('color' in r or r['unit']!='个' for r in rows)
+                or any(Decimal(q['price'])!=Decimal(match[1]) for q in offers.values())):
+            return '单组颜色面板仅标起订量，无法逐行核实页面单件包邮价'
+        source['shippingBasis']='商品页1件包邮 ¥'+match[1]+'，与面板逐行同价'
+    data['supplySource']=source
     for r in rows:
         quote=offers[sku_key(r)]
         r.update(supplyPrice=quote['price'],supplyStock=quote['stock'],quoteDate=stamp.date().isoformat())
@@ -157,6 +171,10 @@ def write_specs(out,data):
         writer=csv.writer(f,delimiter='\t')
         writer.writerow(['商品ID','颜色','规格','单件代发价','另付运费','运费地区','可供库存','核价日期',
                          '页面标价','页面库存','单位','包装重量(g)','规格原图','SKU ID','代发面板运费'])
+        source=data.get('supplySource',{})
+        shipping=source.get('shipping')
+        if source.get('shippingBasis'):
+            shipping='面板'+shipping+'，'+source['shippingBasis']
         for row in data['skuRows']:
             image_key=row['label'] if data.get('filterAxis')=='规格' else row.get('color',row['label'])
             files=list(dict.fromkeys(data['files'][u] for u in data['colors'][image_key]
@@ -168,7 +186,7 @@ def write_specs(out,data):
                              '0' if row.get('supplyPrice') else '待核','待核',safe(row.get('supplyStock')),safe(row.get('quoteDate')),
                              safe(row['displayPrice']),safe(row['displayStock']),safe(row['unit']),
                              safe(row['weightGrams']),','.join(files) or '待核',safe(row.get('skuId')),
-                             safe(data.get('supplySource',{}).get('shipping'))])
+                             safe(shipping)])
 
 def extract(raw,oid):
     try: html=raw.decode('utf-8-sig')

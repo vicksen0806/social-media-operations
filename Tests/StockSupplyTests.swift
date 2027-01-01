@@ -24,6 +24,18 @@ import Foundation
             precondition(StockSupply.singleColor(bad,id:"123",layout:layout) == nil)
         }
         precondition(!StockSupply.Layout(head:"颜色",filters:["示例乙"],labels:layout.labels).valid)
+        let threshold = [layout.labels[0], "选择商品规格", "¥", "3", ".50", "≥1个", "颜色",
+                         layout.labels[0], "¥6.5", "库存10个", layout.labels[1], "¥6.5", "库存2个"]
+        let literal = StockSupply.singleColor(threshold,id:"123",layout:layout)
+        precondition(literal?.shipping == "≥1个" && literal?.rows.map({ $0.price }) == ["6.5", "6.5"])
+        precondition(StockSupply.parse(threshold,id:"123",heading:"颜色") == nil)
+        for (index, old) in [(0,"其他"),(2,"价格"),(3,"3.5"),(4,".00元"),(5,"≥2个"),(6,"规格"),
+                             (7,layout.labels[1]),(8,"¥3.5"),(9,"库存10件"),(11,"¥7"),(12,"库存未知")] {
+            var changed = threshold
+            changed[index] = old
+            precondition(StockSupply.singleColor(changed,id:"123",layout:layout) == nil)
+        }
+        precondition(StockSupply.singleColor(threshold + ["¥6.5"],id:"123",layout:layout) == nil)
         let forward = StockSupply.Layout(head:"颜色|规格",filters:colors,labels:[])
         let reverse = StockSupply.Layout(head:"规格|颜色",filters:colors,labels:[])
         let swapped = ["灰", "选择商品规格", "1个包邮", "规格", "颜色", "M", "¥8", "库存20个"]

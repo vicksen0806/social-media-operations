@@ -30,6 +30,10 @@ enum StockSupply {
         guard let title = lines.firstIndex(of: "选择商品规格"),
               let start = lines.firstIndex(of: heading), start > title, start - title <= 24,
               let shipping = lines[title..<start].first(where: { ["1个包邮", "1件包邮"].contains($0) }) else { return nil }
+        return parseRows(lines,id:id,start:start,shipping:shipping)
+    }
+
+    private static func parseRows(_ lines: [String], id: String, start: Int, shipping: String) -> Quote? {
         var rows = [Row]()
         var names = Set<String>()
         for i in (start + 1)..<lines.count where lines[i].hasPrefix("库存") {
@@ -50,10 +54,27 @@ enum StockSupply {
     // A single color group is a read-only price grid, never a list of clickable filters.
     static func singleColor(_ lines: [String], id: String, layout: Layout) -> Quote? {
         guard layout.valid, layout.head == "颜色", lines.filter({ $0 == "选择商品规格" }).count == 1,
-              lines.filter({ $0 == "颜色" || $0 == "规格" }).count == 1,
-              let quote = parse(lines, id:id, heading:"颜色"),
-              quote.rows.count == layout.labels.count, Set(quote.rows.map { $0.label }) == Set(layout.labels)
-        else { return nil }
+              lines.filter({ $0 == "颜色" || $0 == "规格" }).count == 1 else { return nil }
+        let quote: Quote
+        if lines.contains("≥1个") {
+            // The split heading is a wholesale price. Only the individual rows are quotes.
+            // Keep the literal minimum here. The offline join must prove shipping separately.
+            guard lines.count == 7 + 3 * layout.labels.count,
+                  lines[0] == layout.labels.first, lines[1] == "选择商品规格", lines[2] == "¥",
+                  lines[3].range(of:#"^[0-9]{1,10}$"#,options:.regularExpression) != nil,
+                  lines[4].range(of:#"^\.[0-9]{2}$"#,options:.regularExpression) != nil,
+                  lines[5] == "≥1个", lines[6] == "颜色",
+                  let grid = parseRows(lines,id:id,start:6,shipping:lines[5]),
+                  grid.rows.map({ $0.label }) == layout.labels,
+                  grid.rows.allSatisfy({ $0.unit == "个" }),
+                  Set(grid.rows.map({ $0.price })).count == 1 else { return nil }
+            quote = grid
+        } else {
+            guard let grid = parse(lines,id:id,heading:"颜色"),
+                  grid.rows.count == layout.labels.count, Set(grid.rows.map({ $0.label })) == Set(layout.labels)
+            else { return nil }
+            quote = grid
+        }
         return Quote(offerId:id,mode:quote.mode,shipping:quote.shipping,
                      capturedAt:quote.capturedAt,rows:quote.rows,singleAxis:"颜色")
     }

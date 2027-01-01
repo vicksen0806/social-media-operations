@@ -76,6 +76,46 @@ class Intake(unittest.TestCase):
             self.assertTrue(all('supplyPrice' not in r for r in data['skuRows']))
         self.assertTrue(merge_offer(extract(page.replace('库存0个'.encode(),'库存3个'.encode()),offer(URL)),model,supply))
 
+    def test_single_color_minimum_requires_unique_shipping_tier_and_identical_quotes(self):
+        model=dict(offerId=offer(URL),rows=[
+            dict(label=label,canBookCount=str(i),gridPrice='10.80',skuId=str(100+i))
+            for i,label in enumerate(('S','M'))])
+        supply=dict(offerId=offer(URL),mode='dxOrder',singleAxis='颜色',shipping='≥1个',
+            capturedAt='2026-12-29T17:00:00Z',rows=[
+                dict(label='S',stock='0',unit='个',price='13.5'),dict(label='M',stock='1',unit='个',price='13.5')])
+        summary='1件包邮 ¥ 13.50 ≥2件 ¥ 10.80 运费¥4起'
+        page=(f"""<meta name="studio-offer-rows" content='{json.dumps(model)}'>"""+
+              self.spec_page().replace('>规格<','>颜色<').replace('1件包邮 ¥5.80',summary)).encode()
+        with tempfile.TemporaryDirectory() as root:
+            source=Path(root)/'single.webarchive'
+            source.write_bytes(plistlib.dumps(dict(WebMainResource=dict(WebResourceURL=URL,WebResourceData=page),
+                WebSubresources=[dict(WebResourceURL='https://cbu01.alicdn.com/a.png',WebResourceData=png(1))],
+                StudioSupply=json.dumps(supply).encode())))
+            out=collect(URL,root,source)
+            data=json.loads((out/'manifest.json').read_text())
+            self.assertEqual(data['supplySource']['shipping'],'≥1个')
+            with (out/'sku.tsv').open(encoding='utf-8-sig') as f:
+                rows=list(csv.DictReader(f,delimiter='\t'))
+            self.assertEqual(len(rows),2)
+            for r in rows:
+                self.assertEqual(r['代发面板运费'],'面板≥1个，商品页1件包邮 ¥13.50，与面板逐行同价')
+                self.assertEqual((r['单件代发价'],r['另付运费']),('13.5','0'))
+        for alt in ([],[summary]*2,[summary,'偏远运费另计'],['1件包邮 ¥13.50'],
+                    [summary.replace('13.50','13.00')],[summary.replace('1件','11件')]):
+            data=extract(page,offer(URL))
+            data['consignSummary']=alt
+            self.assertTrue(merge_offer(data,model,supply))
+            self.assertNotIn('supplySource',data)
+        for bad in [dict(supply,shipping='≥2个'), dict(supply,singleAxis='规格'),
+                    *[dict(supply,rows=[supply['rows'][0],dict(supply['rows'][1],**change)])
+                      for change in [dict(price='14'),dict(unit='件'),dict(stock='4'),dict(label='X')]]]:
+            data=extract(page,offer(URL))
+            self.assertTrue(merge_offer(data,model,bad))
+            self.assertTrue(all('supplyPrice' not in r for r in data['skuRows']))
+        data=extract(page,offer(URL))
+        del data['singleAxis']
+        self.assertTrue(merge_offer(data,model,dict(supply,singleAxis=None)))
+
     def test_missing_image_not_filled_from_another_rows_alt(self):
         image='<img src="a.png_sum.jpg">'
         page=self.spec_page().replace(image,'',1).replace(image,'<img alt="S" data-color="S" src="m.png">')
